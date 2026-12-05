@@ -31,6 +31,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
     const [filterSectionOpen, setFilterSectionOpen] = useState(false);
     const [publishFilter, setPublishFilter] = useState<PublishFilter>('all');
     const [actionError, setActionError] = useState<string | null>(null);
+    const [openMenuId, setOpenMenuId] = useState<string | null>(null);
 
     const isNewUser = sessionStorage.getItem('slidesedu_is_new_user') === '1';
     const firstName = user.displayName ? user.displayName.split(' ')[0] : 'User';
@@ -508,10 +509,10 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
                                 aria-busy={isGenerating}
                                 aria-disabled={isGenerating}
                                 className={`
-                                    group/card rounded-xl pt-5 pb-4 px-6 
-                                    border border-[rgba(0,0,0,0.06)] 
-                                    shadow-[0_1px_3px_rgba(0,0,0,0.08)] 
-                                    bg-surface 
+                                    group/card rounded-xl p-5
+                                    border border-[rgba(0,0,0,0.06)]
+                                    shadow-[0_1px_3px_rgba(0,0,0,0.08)]
+                                    bg-surface
                                     relative flex flex-col min-h-[140px]
                                     ${isGenerating
                                         ? 'cursor-default opacity-60'
@@ -519,9 +520,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
                                     }
                                 `}
                             >
-                                {/* No special status indicators for generating — kept simple */}
-                                {project.status === 'failed' && (
-                                    <div className="absolute top-3 left-3 bg-red-50 text-red-600 px-2 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider border border-red-200 flex items-center gap-2">
+                                {project.status === 'failed' ? (
+                                    <div className="mb-3 inline-flex items-center gap-2 self-start bg-red-50 text-red-600 px-2 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider border border-red-200">
                                         Failed
                                         <button
                                             onClick={(e) => {
@@ -533,32 +533,116 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
                                             Retry
                                         </button>
                                     </div>
-                                )}
-                                {/* Delete Action (Top Right) */}
-                                {project.status !== 'generating' && (
-                                    <button
-                                        onClick={(e) => handleDeleteProject(e, project.id!)}
-                                        className="opacity-0 group-hover/card:opacity-100 text-secondary-text hover:text-error p-3 rounded-md hover:bg-red-50 transition-colors absolute top-2 right-2 min-w-[44px] min-h-[44px] flex items-center justify-center pointer-events-auto"
-                                        title="Delete Project"
-                                        aria-label="Delete project"
-                                    >
-                                        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4" aria-hidden="true">
-                                            <path strokeLinecap="round" strokeLinejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0" />
-                                        </svg>
-                                    </button>
-                                )}
-                                {/* Publish status pill */}
-                                {project.status !== 'generating' && project.status !== 'failed' && (
-                                    <span
-                                        className={`absolute top-3 left-3 px-2 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider border ${
-                                            published
-                                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                                : 'bg-slate-100 text-slate-600 border-slate-200'
-                                        }`}
-                                    >
-                                        {published ? 'Live in Explore' : 'Draft'}
-                                    </span>
-                                )}
+                                ) : !isGenerating ? (
+                                    <div className="mb-3 flex items-center justify-between gap-2">
+                                        <span
+                                            className={`inline-flex items-center gap-1.5 text-[11px] font-semibold ${
+                                                published ? 'text-emerald-700' : 'text-secondary-text'
+                                            }`}
+                                        >
+                                            <span
+                                                className={`h-1.5 w-1.5 rounded-full ${published ? 'bg-emerald-500' : 'bg-slate-300'}`}
+                                                aria-hidden="true"
+                                            />
+                                            {published ? 'Live in Explore' : 'Draft'}
+                                        </span>
+                                        <div className="relative">
+                                            <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    setOpenMenuId(openMenuId === project.id ? null : project.id!);
+                                                }}
+                                                aria-label="More actions"
+                                                aria-expanded={openMenuId === project.id}
+                                                className="flex h-8 w-8 items-center justify-center rounded-lg text-secondary-text hover:bg-slate-100 hover:text-primary-text transition-colors"
+                                            >
+                                                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-4 h-4" aria-hidden="true">
+                                                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 6.75a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5ZM12 12.75a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5ZM12 18.75a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5Z" />
+                                                </svg>
+                                            </button>
+                                            {openMenuId === project.id && (
+                                                <>
+                                                    <button
+                                                        type="button"
+                                                        aria-label="Close menu"
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            setOpenMenuId(null);
+                                                        }}
+                                                        className="fixed inset-0 z-10 cursor-default bg-transparent"
+                                                    />
+                                                    <div
+                                                        role="menu"
+                                                        className="absolute right-0 z-20 mt-1 w-44 overflow-hidden rounded-xl border border-[rgba(0,0,0,0.06)] bg-white py-1 shadow-lg"
+                                                        onClick={(e) => e.stopPropagation()}
+                                                    >
+                                                        {published ? (
+                                                            <button
+                                                                type="button"
+                                                                role="menuitem"
+                                                                onClick={(e) => {
+                                                                    setOpenMenuId(null);
+                                                                    handleUnpublish(e, project.id!);
+                                                                }}
+                                                                className="block w-full px-4 py-2 text-left text-[13px] font-medium text-secondary-text hover:bg-slate-50 hover:text-primary-text"
+                                                            >
+                                                                Unpublish
+                                                            </button>
+                                                        ) : (
+                                                            project.status === 'completed' && (
+                                                                <button
+                                                                    type="button"
+                                                                    role="menuitem"
+                                                                    onClick={(e) => {
+                                                                        setOpenMenuId(null);
+                                                                        handlePublish(e, project.id!);
+                                                                    }}
+                                                                    className="block w-full px-4 py-2 text-left text-[13px] font-medium text-secondary-text hover:bg-slate-50 hover:text-primary-text"
+                                                                >
+                                                                    Publish to Explore
+                                                                </button>
+                                                            )
+                                                        )}
+                                                        <button
+                                                            type="button"
+                                                            role="menuitem"
+                                                            disabled={project.status !== 'completed'}
+                                                            onClick={(e) => {
+                                                                setOpenMenuId(null);
+                                                                handleDuplicate(e, project);
+                                                            }}
+                                                            className="block w-full px-4 py-2 text-left text-[13px] font-medium text-secondary-text hover:bg-slate-50 hover:text-primary-text disabled:opacity-50"
+                                                        >
+                                                            Make a variant
+                                                        </button>
+                                                        {published && project.shareToken && (
+                                                            <Link
+                                                                to={`/share/${project.shareToken}`}
+                                                                role="menuitem"
+                                                                onClick={() => setOpenMenuId(null)}
+                                                                className="block w-full px-4 py-2 text-left text-[13px] font-medium text-secondary-text hover:bg-slate-50 hover:text-primary-text"
+                                                            >
+                                                                Copy public link
+                                                            </Link>
+                                                        )}
+                                                        <button
+                                                            type="button"
+                                                            role="menuitem"
+                                                            onClick={(e) => {
+                                                                setOpenMenuId(null);
+                                                                handleDeleteProject(e, project.id!);
+                                                            }}
+                                                            className="block w-full px-4 py-2 text-left text-[13px] font-medium text-red-600 hover:bg-red-50"
+                                                        >
+                                                            Delete
+                                                        </button>
+                                                    </div>
+                                                </>
+                                            )}
+                                        </div>
+                                    </div>
+                                ) : null}
 
                                 {isGenerating ? (
                                     <div className="w-full h-full text-left">
@@ -590,7 +674,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
                                             className="w-full flex-1 text-left block"
                                         >
                                             {/* Row 1: Title (Primary Focus) */}
-                                            <h3 className="font-semibold text-[20px] text-primary-text leading-tight line-clamp-2 pr-6 mb-2 group-hover/card:text-primary transition-colors">
+                                            <h3 className="mb-2 min-h-[3.25rem] text-[17px] font-semibold leading-snug text-primary-text line-clamp-2 transition-colors group-hover/card:text-primary">
                                                 {project.title || "Untitled Project"}
                                             </h3>
                                             {parentTitle && (
@@ -623,45 +707,36 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
                                                 <span>{formatDate(project.updatedAt)}</span>
                                             </div>
                                         </Link>
-                                        {!isGenerating && (
-                                            <div className="mt-4 flex flex-wrap gap-2 border-t border-[rgba(0,0,0,0.06)] pt-4">
+                                        {!isGenerating && project.status !== 'failed' && (
+                                            <div className="mt-4 border-t border-[rgba(0,0,0,0.06)] pt-4">
                                                 {published ? (
-                                                    <>
-                                                        {project.shareToken && (
-                                                            <Link
-                                                                to={`/share/${project.shareToken}`}
-                                                                onClick={(e) => e.stopPropagation()}
-                                                                className="px-3 py-2 rounded-lg border border-primary/30 text-xs font-semibold text-primary hover:bg-primary/5 transition-colors min-h-[40px] inline-flex items-center"
-                                                            >
-                                                                View public
-                                                            </Link>
-                                                        )}
+                                                    project.shareToken ? (
+                                                        <Link
+                                                            to={`/share/${project.shareToken}`}
+                                                            onClick={(e) => e.stopPropagation()}
+                                                            className="flex min-h-[40px] items-center justify-center rounded-lg border border-primary/30 px-3 py-2 text-[13px] font-semibold text-primary transition-colors hover:bg-primary/5"
+                                                        >
+                                                            View public
+                                                        </Link>
+                                                    ) : (
                                                         <button
                                                             type="button"
                                                             onClick={(e) => handleUnpublish(e, project.id!)}
-                                                            className="px-3 py-2 rounded-lg border border-border-light text-xs font-semibold text-secondary-text hover:text-primary-text hover:border-primary/30 transition-colors min-h-[40px]"
+                                                            className="flex min-h-[40px] w-full items-center justify-center rounded-lg border border-border-light px-3 py-2 text-[13px] font-semibold text-secondary-text transition-colors hover:border-primary/30 hover:text-primary-text"
                                                         >
                                                             Unpublish
                                                         </button>
-                                                    </>
+                                                    )
                                                 ) : (
                                                     <button
                                                         type="button"
                                                         onClick={(e) => handlePublish(e, project.id!)}
                                                         disabled={project.status !== 'completed'}
-                                                        className="px-3 py-2 rounded-lg bg-primary text-white text-xs font-semibold hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed min-h-[40px]"
+                                                        className="flex min-h-[40px] w-full items-center justify-center rounded-lg bg-primary px-3 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
                                                     >
                                                         Publish to Explore
                                                     </button>
                                                 )}
-                                                <button
-                                                    type="button"
-                                                    onClick={(e) => handleDuplicate(e, project)}
-                                                    disabled={project.status !== 'completed'}
-                                                    className="px-3 py-2 rounded-lg border border-border-light text-xs font-semibold text-secondary-text hover:text-primary-text hover:border-primary/30 transition-colors min-h-[40px] disabled:opacity-50 disabled:cursor-not-allowed"
-                                                >
-                                                    Make a variant
-                                                </button>
                                             </div>
                                         )}
                                     </>
