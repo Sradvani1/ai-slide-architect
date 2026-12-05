@@ -81,7 +81,15 @@ export interface ProjectFile {
     extractedContent?: string;
 }
 
-/** Source deck when this project was created via remix (POST /share/claim). Server-written only. */
+/** Minimal attribution pointer for remix lineage (server-written only). */
+export interface AttributionSource {
+    shareToken: string;
+    title: string;
+    authorName?: string;
+}
+
+/** Source deck when this project was created via remix (POST /share/claim). Server-written only.
+ * @deprecated Use parent/root instead. Kept for reading legacy docs. */
 export interface RemixSource {
     shareToken: string;
     sourceTitle: string;
@@ -100,6 +108,11 @@ export interface PublicDeckIndex {
     slideCount: number;
     thumbnailUrl?: string;
     ownerDisplayName: string;
+    parentToken?: string;
+    parentTitle?: string;
+    rootToken?: string;
+    rootTitle?: string;
+    rootAuthorName?: string;
     publishedAt: any;   // Firestore Timestamp — set on first upsert
     updatedAt: any;     // Firestore Timestamp
     viewCount: number;
@@ -116,6 +129,11 @@ export interface GalleryDeckItem {
     slideCount: number;
     thumbnailUrl?: string;
     ownerDisplayName: string;
+    parentToken?: string;
+    parentTitle?: string;
+    rootToken?: string;
+    rootTitle?: string;
+    rootAuthorName?: string;
     publishedAt: number;
     viewCount: number;
     remixCount: number;
@@ -147,20 +165,44 @@ export interface SharePreviewResponse {
     };
     slides: Slide[];
     thumbnailUrl?: string;
+    viewCount: number;
+    remixCount: number;
+    parent?: AttributionSource;
+    root?: AttributionSource;
 }
 
-/** Completed decks are shareable/remixable at /share/{token}. */
+/** Completed decks are shareable/remixable at /share/{token} (link works even when private). */
 export function isPubliclyListable(
     project: Pick<ProjectData, 'status'>
 ): boolean {
     return project.status === 'completed';
 }
 
-/** Only originals appear in Explore; remix copies stay off the gallery index. */
+/** Only explicitly published decks appear in Explore. Remixes may list once published. */
 export function isGalleryListable(
-    project: Pick<ProjectData, 'status' | 'remixedFrom'>
+    project: Pick<ProjectData, 'status' | 'isPublished'>
 ): boolean {
-    return isPubliclyListable(project) && !project.remixedFrom?.shareToken;
+    return isPubliclyListable(project) && project.isPublished === true;
+}
+
+/** Minimal attribution for a project, bridging legacy remixedFrom docs. */
+export function getAttribution(
+    project: Pick<ProjectData, 'parent' | 'root' | 'remixedFrom'>
+): { parent?: AttributionSource; root?: AttributionSource } {
+    if (project.parent?.shareToken || project.root?.shareToken) {
+        return {
+            ...(project.parent?.shareToken ? { parent: project.parent } : {}),
+            ...(project.root?.shareToken ? { root: project.root } : {}),
+        };
+    }
+    if (project.remixedFrom?.shareToken) {
+        const legacy: AttributionSource = {
+            shareToken: project.remixedFrom.shareToken,
+            title: project.remixedFrom.sourceTitle,
+        };
+        return { parent: legacy, root: legacy };
+    }
+    return {};
 }
 
 /**
@@ -200,6 +242,10 @@ export interface ProjectData {
     generationRequestId?: string;
     shareToken?: string;
     shareCreatedAt?: any;          // Firestore Timestamp
-    publishedAt?: any;             // Firestore Timestamp — set by trigger on first gallery listing
-    remixedFrom?: RemixSource;     // set by server on remix claim only
+    publishedAt?: any;             // Firestore Timestamp — set by trigger on first Explore publish
+    isPublished?: boolean;         // explicit opt-in to Explore; drafts default false
+    parent?: AttributionSource;    // direct remix source, server-written only
+    root?: AttributionSource;      // original starter, server-written only
+    /** @deprecated Read-only fallback for pre-migration docs. */
+    remixedFrom?: RemixSource;     // set by server on remix claim only (legacy)
 }

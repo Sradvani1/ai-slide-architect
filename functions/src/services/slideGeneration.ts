@@ -62,6 +62,44 @@ function extractGroundingData(groundingMetadata: any): {
     return { sources, searchEntryPoint, webSearchQueries };
 }
 
+/**
+ * Resolve grounding redirect wrappers (e.g. vertexaisearch.../grounding-api-redirect/...)
+ * to canonical publisher URLs by walking the redirect chain with HEAD requests.
+ * Best-effort: any failure keeps the original URI. Plain HTTPS only (no billed APIs),
+ * bounded by a per-source timeout, all sources resolved in parallel for minimal latency.
+ */
+async function resolveRedirectUrl(url: string, timeoutMs = 5000): Promise<string> {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        const response = await fetch(url, {
+            redirect: 'follow',
+            signal: controller.signal,
+            headers: {
+                // Grounding endpoints can reject non-browser clients; identify as one.
+                'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36',
+            },
+        });
+        const finalUrl = response.url;
+        await response.body?.cancel().catch(() => {});
+        return finalUrl && finalUrl !== url ? finalUrl : url;
+    } catch {
+        return url;
+    } finally {
+        clearTimeout(timeout);
+    }
+}
+
+async function resolveGroundingUrls(
+    sources: Array<{ uri: string; title?: string }>
+): Promise<Array<{ uri: string; title?: string }>> {
+    return Promise.all(sources.map(async (source) => {
+        if (!source.uri || !/^https?:\/\//i.test(source.uri)) return source;
+        const uri = await resolveRedirectUrl(source.uri);
+        return uri === source.uri ? source : { ...source, uri };
+    }));
+}
+
 function applyGroundingCitations(
     text: string,
     groundingSupports: Array<{ segment?: { startIndex?: number; endIndex?: number }; groundingChunkIndices?: number[] }>
@@ -171,6 +209,11 @@ async function performUnifiedResearch(
 
     const groundingMetadata = candidates?.[0]?.groundingMetadata;
     const { sources: groundingSources, searchEntryPoint, webSearchQueries } = extractGroundingData(groundingMetadata);
+    const resolvedGroundingSources = await resolveGroundingUrls(groundingSources);
+    const unresolved = resolvedGroundingSources.filter(s => /grounding-api-redirect/.test(s.uri)).length;
+    if (unresolved > 0) {
+        console.warn(`[performUnifiedResearch] ${unresolved} grounding URL(s) kept redirect wrappers (resolution failed, using originals).`);
+    }
     const groundingSupports = groundingMetadata?.groundingSupports || [];
 
     // Diagnostic: Log when web search was enabled but model didn't use it
@@ -182,7 +225,7 @@ async function performUnifiedResearch(
     }
 
     const orderedSources = getOrderedSources(
-        groundingSources,
+        resolvedGroundingSources,
         uploadedFileNames,
         sourceMaterial
     ) || [];

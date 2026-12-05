@@ -12,11 +12,11 @@ export async function initializeModelPricing(): Promise<void> {
 
     const pricingData: ModelPricing[] = [
         {
-            id: MODEL_SLIDE_GENERATION, // gemini-3-flash-preview
-            modelName: 'Gemini 3 Flash Preview',
+            id: MODEL_SLIDE_GENERATION, // gemini-3.5-flash-lite
+            modelName: 'Gemini 3.5 Flash-Lite',
             modelType: 'text',
-            inputPricePer1MTokens: 0.50,
-            outputPricePer1MTokens: 3.00,
+            inputPricePer1MTokens: 0.30,
+            outputPricePer1MTokens: 2.50,
             effectiveDate: now,
             isActive: true,
             createdAt: now,

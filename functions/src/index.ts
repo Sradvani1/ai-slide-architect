@@ -997,7 +997,8 @@ export const onProjectCreate = onDocumentCreated('users/{userId}/projects/{proje
 });
 
 /**
- * 13. Sync publicDecks index when project status changes.
+ * 13. Sync publicDecks index when project status/publish state changes.
+ * Only explicitly published decks are listed; drafts stay private.
  */
 export const onProjectUpdate = onDocumentUpdated('users/{userId}/projects/{projectId}', async (event) => {
     const after = event.data?.after.data() as ProjectData | undefined;

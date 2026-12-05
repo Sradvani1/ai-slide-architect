@@ -1,7 +1,7 @@
 import * as admin from 'firebase-admin';
 import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import type { Slide, ProjectData, PublicDeckIndex, GalleryDeckItem, GalleryResponse, GallerySort } from '@shared/types';
-import { isGalleryListable } from '@shared/types';
+import { isGalleryListable, getAttribution } from '@shared/types';
 import { GRADE_LEVELS, SUBJECTS } from '@shared/constants';
 import { getOwnerDisplayName } from '../utils/ownerDisplayName';
 
@@ -41,6 +41,11 @@ const mapIndexDocToGalleryItem = (data: PublicDeckIndex): GalleryDeckItem => ({
     slideCount: data.slideCount,
     ...(data.thumbnailUrl ? { thumbnailUrl: data.thumbnailUrl } : {}),
     ownerDisplayName: data.ownerDisplayName,
+    ...(data.parentToken ? { parentToken: data.parentToken } : {}),
+    ...(data.parentTitle ? { parentTitle: data.parentTitle } : {}),
+    ...(data.rootToken ? { rootToken: data.rootToken } : {}),
+    ...(data.rootTitle ? { rootTitle: data.rootTitle } : {}),
+    ...(data.rootAuthorName ? { rootAuthorName: data.rootAuthorName } : {}),
     publishedAt: timestampToMs(data.publishedAt),
     viewCount: typeof data.viewCount === 'number' ? data.viewCount : 0,
     remixCount: typeof data.remixCount === 'number' ? data.remixCount : 0,
@@ -159,10 +164,11 @@ export const upsertPublicDeck = async (
     const ownerDisplayName = getOwnerDisplayName(ownerData);
 
     const thumbnailUrl = deriveThumbnailUrl(slides);
+    const { parent, root } = getAttribution(projectData);
     const indexRef = db.collection('publicDecks').doc(token);
     const existing = await indexRef.get();
 
-    const baseFields = {
+    const baseFields: Record<string, unknown> = {
         token,
         ownerId,
         projectId,
@@ -174,6 +180,15 @@ export const upsertPublicDeck = async (
         ownerDisplayName,
         updatedAt: FieldValue.serverTimestamp(),
     };
+    if (parent?.shareToken) {
+        baseFields.parentToken = parent.shareToken;
+        baseFields.parentTitle = parent.title;
+    }
+    if (root?.shareToken) {
+        baseFields.rootToken = root.shareToken;
+        baseFields.rootTitle = root.title;
+        if (root.authorName) baseFields.rootAuthorName = root.authorName;
+    }
 
     if (existing.exists) {
         const update: Record<string, unknown> = { ...baseFields };
@@ -181,6 +196,16 @@ export const upsertPublicDeck = async (
             update.thumbnailUrl = thumbnailUrl;
         } else {
             update.thumbnailUrl = FieldValue.delete();
+        }
+        // Clear stale lineage when publishing an original edit.
+        if (!parent?.shareToken) {
+            update.parentToken = FieldValue.delete();
+            update.parentTitle = FieldValue.delete();
+        }
+        if (!root?.shareToken) {
+            update.rootToken = FieldValue.delete();
+            update.rootTitle = FieldValue.delete();
+            update.rootAuthorName = FieldValue.delete();
         }
         await indexRef.update(update);
     } else {

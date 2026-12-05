@@ -154,6 +154,7 @@ export const SharePreview: React.FC<SharePreviewProps> = ({ user }) => {
             if (!result.alreadyClaimed) {
                 logAnalyticsEvent(ANALYTICS_EVENTS.DECK_REMIXED, { token: shareToken });
             }
+            sessionStorage.setItem('slidesedu_just_remixed', '1');
             navigate(`/project/${result.projectId}`);
             setShouldClaim(false);
         } catch (err: unknown) {
@@ -215,12 +216,6 @@ export const SharePreview: React.FC<SharePreviewProps> = ({ user }) => {
                         >
                             Create your own deck
                         </button>
-                        <Link
-                            to="/explore"
-                            className="mt-4 inline-block text-sm font-medium text-secondary-text hover:text-primary transition-colors"
-                        >
-                            Browse public decks
-                        </Link>
                     </div>
                 </div>
                 <Footer />
@@ -230,55 +225,91 @@ export const SharePreview: React.FC<SharePreviewProps> = ({ user }) => {
 
     return (
         <div className="min-h-screen bg-background">
-            <div className="sticky top-0 z-20 border-b border-slate-200/70 bg-white/90 backdrop-blur">
-                <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-                    <div className="flex-1 min-w-0">
-                        <h1 className="text-2xl font-bold text-primary-text truncate">
-                            {preview?.project.title || 'Shared Slide Deck'}
-                        </h1>
-                        <div className="text-xs text-secondary-text mt-2 flex flex-wrap gap-2">
-                            {preview?.project.gradeLevel && (
-                                <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-semibold">
+            <header className="sticky top-0 z-20 w-full px-6 py-4 flex justify-between items-center bg-transparent border-b border-[rgba(0,0,0,0.06)]">
+                <div className="flex items-center space-x-3">
+                    <Link
+                        to="/"
+                        className="w-8 h-8 rounded-lg bg-gradient-to-br from-primary to-accent flex items-center justify-center opacity-90 shadow-sm hover:opacity-100 transition-opacity"
+                        aria-label="Home"
+                    >
+                        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5 text-white">
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 19.5 3 12m0 0 7.5-7.5M3 12h18" />
+                        </svg>
+                    </Link>
+                    <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-primary to-accent flex items-center justify-center opacity-90 shadow-sm">
+                        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5 text-white">
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 3v11.25A2.25 2.25 0 0 0 6 16.5h2.25M3.75 3h-1.5m1.5 0h16.5m0 0h1.5m-1.5 0v11.25A2.25 2.25 0 0 1 18 16.5h-2.25m-7.5 0h7.5m-7.5 0-1 3m8.5-3 1 3m0 0 .5 1.5m-.5-1.5h-9.5m0 0-.5 1.5M9 11.25v1.5M12 9v3.75m3-6v6" />
+                        </svg>
+                    </div>
+                    <span className="font-semibold text-[22px] tracking-tight text-primary-text">SlidesEdu</span>
+                </div>
+                <div className="flex items-center gap-2">
+                    <button
+                        onClick={() => navigate('/new')}
+                        className="px-4 py-2 text-sm font-semibold text-primary border border-primary/30 rounded-lg hover:bg-primary/5 transition-colors min-h-[44px]"
+                    >
+                        Create
+                    </button>
+                    <button
+                        onClick={handleRemix}
+                        className="btn-primary px-4 py-2 text-sm font-semibold disabled:opacity-60 disabled:cursor-not-allowed min-h-[44px]"
+                        disabled={isClaiming || isLoading}
+                    >
+                        {isClaiming ? 'Preparing…' : 'Remix'}
+                    </button>
+                </div>
+            </header>
+
+            <main id="main-content" className="max-w-6xl mx-auto px-4 sm:px-6 py-6">
+                {isLoading ? (
+                    <div className="flex justify-center items-center py-20">
+                        <svg className="animate-spin h-8 w-8 text-primary" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" aria-label="Loading">
+                            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                        </svg>
+                    </div>
+                ) : (
+                <>
+                {preview && (
+                    <div className="mb-6">
+                        <h1 className="text-2xl font-bold text-primary-text">{preview.project.title}</h1>
+                        <p className="text-sm text-secondary-text mt-1">
+                            By {preview.ownerName}
+                            {(preview.viewCount ?? 0) > 0 || (preview.remixCount ?? 0) > 0 ? (
+                                <>
+                                    {' • '}
+                                    {(preview.viewCount ?? 0) > 0 ? `${preview.viewCount} ${(preview.viewCount ?? 0) === 1 ? 'view' : 'views'}` : null}
+                                    {(preview.viewCount ?? 0) > 0 && (preview.remixCount ?? 0) > 0 ? ' • ' : null}
+                                    {(preview.remixCount ?? 0) > 0 ? `${preview.remixCount} ${(preview.remixCount ?? 0) === 1 ? 'remix' : 'remixes'}` : null}
+                                </>
+                            ) : null}
+                        </p>
+                        {(preview.parent || preview.root) && (
+                            <p className="text-xs text-secondary-text/80 mt-1">
+                                {preview.parent ? `Based on ${preview.parent.title}` : null}
+                                {preview.parent && preview.root && preview.root.shareToken !== preview.parent.shareToken ? ' • ' : null}
+                                {preview.root && (!preview.parent || preview.root.shareToken !== preview.parent.shareToken)
+                                    ? `Started by ${preview.root.title}`
+                                    : null}
+                            </p>
+                        )}
+                        <p className="text-xs text-secondary-text mt-2">
+                            Remix saves a private draft to your Studio — publish when ready.
+                        </p>
+                        <div className="flex flex-wrap gap-2 mt-2">
+                            {preview.project.gradeLevel && (
+                                <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-xs font-semibold">
                                     Grade {preview.project.gradeLevel}
                                 </span>
                             )}
-                            {preview?.project.subject && (
-                                <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-semibold">
+                            {preview.project.subject && (
+                                <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-xs font-semibold">
                                     {preview.project.subject}
-                                </span>
-                            )}
-                            {preview?.project.topic && (
-                                <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-semibold">
-                                    {preview.project.topic}
                                 </span>
                             )}
                         </div>
                     </div>
-                    <div className="flex flex-col sm:flex-row items-start sm:items-center gap-2">
-                        <button
-                            onClick={handleRemix}
-                            className="btn-primary px-5 py-2 text-sm font-semibold disabled:opacity-60 disabled:cursor-not-allowed"
-                            disabled={isClaiming || isLoading}
-                        >
-                            {isClaiming ? 'Preparing your copy…' : 'Remix this deck'}
-                        </button>
-                        <button
-                            onClick={() => navigate('/new')}
-                            className="px-5 py-2 text-sm font-semibold text-primary border border-primary/30 rounded-lg hover:bg-primary/5 transition-colors"
-                        >
-                            Create your own deck
-                        </button>
-                        <Link
-                            to="/explore"
-                            className="text-sm font-medium text-secondary-text hover:text-primary transition-colors px-1 py-2"
-                        >
-                            Browse public decks
-                        </Link>
-                    </div>
-                </div>
-            </div>
-
-            <main id="main-content" className="max-w-6xl mx-auto px-4 sm:px-6 py-6">
+                )}
                 <SlideDeck
                     slides={preview?.slides || null}
                     sources={[]}
@@ -287,7 +318,6 @@ export const SharePreview: React.FC<SharePreviewProps> = ({ user }) => {
                     projectTopic={preview?.project.topic}
                     projectGradeLevel={preview?.project.gradeLevel}
                     projectSubject={preview?.project.subject}
-                    isLoading={isLoading}
                     error={error && !isNotAvailable ? error : null}
                     onUpdateSlide={() => undefined}
                     userId=""
@@ -295,7 +325,7 @@ export const SharePreview: React.FC<SharePreviewProps> = ({ user }) => {
                     readOnly={true}
                 />
 
-                {preview && !isLoading && (
+                {preview && (
                     <div className="mt-8 border-t border-subtle pt-6">
                         {reportSuccess ? (
                             <p className="text-sm text-secondary-text">
@@ -367,6 +397,8 @@ export const SharePreview: React.FC<SharePreviewProps> = ({ user }) => {
                         )}
                     </div>
                 )}
+                </>
+            )}
             </main>
 
             <Footer />

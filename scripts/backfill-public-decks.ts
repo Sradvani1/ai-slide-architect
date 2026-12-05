@@ -1,7 +1,9 @@
 /**
- * Backfill legacy completed decks into publicDecks via project doc updates.
- * Primary path: touch updatedAt on completed projects → onProjectUpdate trigger upserts index.
- * --verify-only: heal orphans via local upsertPublicDeckLocal (keep in sync with publicDeckService.upsertPublicDeck).
+ * Migrate to Studio (private by default) + Stage (explicit publish) model.
+ * - Copies legacy remixedFrom -> parent/root, defaults isPublished=false.
+ * - Preserves current Explore: projects already indexed stay published.
+ * - Primary path: update project docs -> onProjectUpdate trigger syncs index.
+ * - --verify-only: heal orphans via local upsert.
  *
  * Usage:
  *   npm run backfill-public-decks -- --dry-run
@@ -14,7 +16,7 @@ import { randomUUID } from 'node:crypto';
 import { initializeApp } from 'firebase-admin/app';
 import { getFirestore, FieldValue, type Firestore, type DocumentReference } from 'firebase-admin/firestore';
 import type { Slide, ProjectData } from '../shared/types.ts';
-import { isGalleryListable } from '../shared/types.ts';
+import { isGalleryListable, getAttribution } from '../shared/types.ts';
 import { getOwnerDisplayName } from '../functions/src/utils/ownerDisplayName.ts';
 
 const PROJECT_ID = process.env.GCLOUD_PROJECT ?? 'ai-slide-architect-9de88';
@@ -24,10 +26,10 @@ const STORAGE_AUDIT_SAMPLE_SIZE = 20;
 
 interface Stats {
     scanned: number;
-    skipped_already: number;
-    skipped_remix: number;
-    purged_remix: number;
     tokens_created: number;
+    attributed: number;
+    published_kept: number;
+    unpublished: number;
     updated: number;
     errors: number;
     verify: { orphans: number; healed: number };
@@ -80,10 +82,11 @@ const upsertPublicDeckLocal = async (
     const ownerDisplayName = getOwnerDisplayName(ownerData);
 
     const thumbnailUrl = deriveThumbnailUrl(slides);
+    const { parent, root } = getAttribution(projectData);
     const indexRef = db.collection('publicDecks').doc(token);
     const existing = await indexRef.get();
 
-    const baseFields = {
+    const baseFields: Record<string, unknown> = {
         token,
         ownerId,
         projectId,
@@ -95,6 +98,15 @@ const upsertPublicDeckLocal = async (
         ownerDisplayName,
         updatedAt: FieldValue.serverTimestamp(),
     };
+    if (parent?.shareToken) {
+        baseFields.parentToken = parent.shareToken;
+        baseFields.parentTitle = parent.title;
+    }
+    if (root?.shareToken) {
+        baseFields.rootToken = root.shareToken;
+        baseFields.rootTitle = root.title;
+        if (root.authorName) baseFields.rootAuthorName = root.authorName;
+    }
 
     if (existing.exists) {
         const update: Record<string, unknown> = { ...baseFields };
@@ -225,47 +237,16 @@ const verifyAndHealOrphans = async (
     return { orphans, healed };
 };
 
-/** Remove gallery index rows for remix copies (Explore is originals-only). */
-const purgeRemixGalleryEntries = async (
-    db: Firestore,
-    isDryRun: boolean
-): Promise<number> => {
-    let purged = 0;
-
-    const usersSnap = await db.collection('users').get();
-    for (const userDoc of usersSnap.docs) {
-        const projects = await userDoc.ref.collection('projects').get();
-
-        for (const proj of projects.docs) {
-            const data = proj.data() as ProjectData;
-            if (!data.remixedFrom?.shareToken || !data.shareToken) continue;
-
-            const indexSnap = await db.collection('publicDecks').doc(data.shareToken).get();
-            if (!indexSnap.exists) continue;
-
-            purged++;
-            if (verbose) {
-                console.log(`[purge] remix index: user=${userDoc.id} project=${proj.id} token=${data.shareToken}`);
-            }
-            if (!isDryRun) {
-                await indexSnap.ref.delete();
-            }
-        }
-    }
-
-    return purged;
-};
-
 const run = async () => {
     initializeApp({ projectId: PROJECT_ID });
     const db = getFirestore();
 
     const stats: Stats = {
         scanned: 0,
-        skipped_already: 0,
-        skipped_remix: 0,
-        purged_remix: 0,
         tokens_created: 0,
+        attributed: 0,
+        published_kept: 0,
+        unpublished: 0,
         updated: 0,
         errors: 0,
         verify: { orphans: 0, healed: 0 },
@@ -273,7 +254,6 @@ const run = async () => {
     };
 
     if (verifyOnly) {
-        stats.purged_remix = await purgeRemixGalleryEntries(db, dryRun);
         stats.verify = await verifyAndHealOrphans(db, dryRun);
         console.log(JSON.stringify({ dryRun, verifyOnly, ...stats }, null, 2));
         const unhealed = stats.verify.orphans - (dryRun ? 0 : stats.verify.healed);
@@ -293,22 +273,9 @@ const run = async () => {
             }
 
             stats.scanned++;
-            let data = proj.data() as ProjectData;
+            const data = proj.data() as ProjectData;
 
-            if (!isGalleryListable(data)) {
-                if (data.remixedFrom?.shareToken && data.shareToken) {
-                    const indexSnap = await db.collection('publicDecks').doc(data.shareToken).get();
-                    if (indexSnap.exists) {
-                        stats.purged_remix++;
-                        if (!dryRun) {
-                            await indexSnap.ref.delete();
-                        }
-                    }
-                }
-                stats.skipped_remix++;
-                continue;
-            }
-
+            // Ensure share token exists for shareable link.
             let shareToken = data.shareToken;
             if (!shareToken) {
                 try {
@@ -331,10 +298,48 @@ const run = async () => {
                 }
             }
 
-            const indexSnap = await db.collection('publicDecks').doc(shareToken!).get();
-            if (indexSnap.exists && indexSnap.data()?.projectId === proj.id) {
-                stats.skipped_already++;
+            // Migrate legacy attribution -> parent/root, default drafts to private.
+            // Preserve current Explore: if already indexed, keep published.
+            const indexSnap = shareToken ? await db.collection('publicDecks').doc(shareToken).get() : null;
+            const alreadyIndexed = indexSnap?.exists && indexSnap.data()?.projectId === proj.id;
+            const legacy = (data as { remixedFrom?: { shareToken: string; sourceTitle: string } }).remixedFrom;
+            const needsAttribution = !data.parent?.shareToken && !data.root?.shareToken && Boolean(legacy?.shareToken);
+            const needsPublishFlag = typeof data.isPublished !== 'boolean';
+
+            const nextIsPublished = alreadyIndexed ? true : (typeof data.isPublished === 'boolean' ? data.isPublished : false);
+            if (alreadyIndexed) stats.published_kept++;
+            else stats.unpublished++;
+
+            // Heal stale index lineage: if the project has attribution but the
+            // index row lacks it, touch the project so the trigger re-upserts.
+            let indexNeedsLineage = false;
+            if (alreadyIndexed && indexSnap?.exists) {
+                const indexData = indexSnap.data() as { parentToken?: unknown; rootToken?: unknown };
+                const { parent, root } = getAttribution(data);
+                if (Boolean(parent?.shareToken) !== (typeof indexData.parentToken === 'string')) {
+                    indexNeedsLineage = true;
+                } else if (Boolean(root?.shareToken) !== (typeof indexData.rootToken === 'string')) {
+                    indexNeedsLineage = true;
+                }
+            }
+
+            if (!needsAttribution && !needsPublishFlag && alreadyIndexed && !indexNeedsLineage) {
                 continue;
+            }
+
+            const update: Record<string, unknown> = {
+                updatedAt: FieldValue.serverTimestamp(),
+                visibility: FieldValue.delete(),
+                isPublished: nextIsPublished,
+            };
+            if (needsAttribution && legacy) {
+                const attribution = { shareToken: legacy.shareToken, title: legacy.sourceTitle };
+                update.parent = attribution;
+                update.root = attribution;
+                stats.attributed++;
+            }
+            if (shareToken && (data.shareToken !== shareToken)) {
+                update.shareToken = shareToken;
             }
 
             if (stats.storage_audit.sampled < STORAGE_AUDIT_SAMPLE_SIZE) {
@@ -343,10 +348,7 @@ const run = async () => {
             }
 
             if (!dryRun) {
-                await proj.ref.update({
-                    updatedAt: FieldValue.serverTimestamp(),
-                    visibility: FieldValue.delete(),
-                });
+                await proj.ref.update(update);
             }
 
             stats.updated++;
@@ -354,7 +356,7 @@ const run = async () => {
             processedSincePause++;
 
             if (verbose) {
-                console.log(`[update] user=${userDoc.id} project=${proj.id} token=${shareToken}`);
+                console.log(`[update] user=${userDoc.id} project=${proj.id} token=${shareToken} published=${nextIsPublished}`);
             }
 
             if (processedSincePause >= batchSize) {
@@ -366,7 +368,6 @@ const run = async () => {
         }
     }
 
-    stats.purged_remix += await purgeRemixGalleryEntries(db, dryRun);
     stats.verify = await verifyAndHealOrphans(db, dryRun);
 
     console.log(JSON.stringify({ dryRun, verifyOnly, batchSize, limit: limit ?? null, ...stats }, null, 2));

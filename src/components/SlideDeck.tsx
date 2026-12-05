@@ -1,10 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { CopyIcon, DocumentTextIcon, DownloadIcon, ShareIcon } from './icons';
 import { Document, Packer, Paragraph, HeadingLevel, TextRun, ExternalHyperlink } from 'docx';
 import { SlideCard, cleanText } from './SlideCard';
 import type { Slide, ProjectData } from '../types';
-
-type GenerationPhase = NonNullable<ProjectData['generationPhase']>;
 
 import PptxGenJS from 'pptxgenjs';
 
@@ -16,7 +14,7 @@ interface SlideDeckProps {
     projectTopic?: string;
     projectGradeLevel?: string;
     projectSubject?: string;
-    isLoading: boolean;
+    isLoading?: boolean;
     error: string | null;
     onUpdateSlide: (index: number, patch: Partial<Slide>) => void;
     userId?: string;
@@ -49,90 +47,21 @@ const WelcomeMessage: React.FC = () => (
     </div>
 );
 
-const Loader: React.FC<{
-    progress?: number;
-    message?: string;
-    phase?: ProjectData['generationPhase'];
-    startedAtMs?: number;
-}> = ({ progress, message, phase, startedAtMs }) => {
-    const phaseLabels: Partial<Record<GenerationPhase, string>> = {
-        research: 'Researching content',
-        drafting: 'Drafting slides',
-        persisting: 'Saving slides',
-        finalizing: 'Finalizing presentation',
-        completed: 'Presentation ready',
-        failed: 'Generation failed'
-    };
-    const getStatusMessage = () => {
-        if (progress === undefined) return 'Preparing your presentation';
-        if (phase === 'research') {
-            if (progress < 10) return 'Starting your deck';
-            if (progress < 50) return 'Researching your topic';
-        }
-        if (progress < 50) return 'Researching your topic';
-        if (progress < 90) return 'Drafting slide content';
-        if (progress < 100) return 'Finalizing your slide deck';
-        return 'Almost done';
-    };
-    const statusMessage = message || (phase ? (phaseLabels[phase] || getStatusMessage()) : getStatusMessage());
-
-    return (
-        <div className="flex flex-col items-center justify-center h-[60vh] text-center px-4 animate-fade-in">
-            {/* Spinner Icon */}
-            <div className="mb-8">
-                <svg
-                    className="animate-spin h-10 w-10 text-primary"
-                    xmlns="http://www.w3.org/2000/svg"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    aria-label="Loading"
-                >
-                    <circle
-                        className="opacity-25"
-                        cx="12"
-                        cy="12"
-                        r="10"
-                        stroke="currentColor"
-                        strokeWidth="4"
-                    />
-                    <path
-                        className="opacity-75"
-                        fill="currentColor"
-                        d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                    />
-                </svg>
-            </div>
-
-            <h2 className="text-3xl font-bold text-primary-text mb-6 tracking-tight">
-                {statusMessage}
-            </h2>
-
-            {/* Progress Bar - Clean and minimal */}
-            <div className="w-full max-w-md">
-                <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
-                    <div
-                        className={`h-full bg-primary rounded-full transition-all duration-500 ease-out ${progress === undefined ? 'animate-pulse' : ''}`}
-                        style={{
-                            width: progress !== undefined
-                                ? `${progress}%`
-                                : '33%'
-                        }}
-                        role="progressbar"
-                        aria-valuenow={progress}
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                        aria-label="Generation progress"
-                    />
-                </div>
-                {progress !== undefined && (
-                    <p className="text-[10px] font-bold text-slate-400 mt-3 uppercase tracking-[0.1em]">
-                        {progress}% Completed
-                    </p>
-                )}
-            </div>
+const GeneratingBanner: React.FC = () => (
+    <div className="flex flex-col items-center justify-center h-[60vh] text-center px-4 animate-fade-in">
+        <div className="mb-4">
+            <svg className="animate-spin h-8 w-8 text-primary mx-auto" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" aria-label="Loading">
+                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+            </svg>
         </div>
-    );
-};
+        <h2 className="text-2xl font-bold text-primary-text mb-2">This deck is being generated</h2>
+        <p className="text-secondary-text mb-6">Check back on your dashboard for the live progress.</p>
+        <a href="/" className="inline-block px-5 py-2 bg-primary text-white rounded-lg hover:bg-primary-dark transition-colors font-semibold">
+            Back to Dashboard
+        </a>
+    </div>
+);
 
 const normalizeLinkTarget = (value: string) => {
     const trimmed = value.trim();
@@ -359,10 +288,6 @@ export const SlideDeck: React.FC<SlideDeckProps> = ({
     onUpdateSlide,
     userId,
     projectId,
-    generationProgress,
-    generationPhase,
-    generationMessage,
-    generationStartedAtMs,
     onRetry,
     onShare,
     shareUrl,
@@ -375,65 +300,6 @@ export const SlideDeck: React.FC<SlideDeckProps> = ({
     const [isDownloadingReport, setIsDownloadingReport] = useState(false);
     const [isDownloadingNotes, setIsDownloadingNotes] = useState(false);
     const [isShareVisible, setIsShareVisible] = useState(false);
-    const [displayProgress, setDisplayProgress] = useState<number | undefined>(generationProgress);
-    const progressIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-    const PROGRESS_STEP_INTERVAL_MS = 1500;
-
-    const getProgressCap = (
-        message: string | undefined,
-        phase: ProjectData['generationPhase'],
-        progress: number
-    ) => {
-        if (phase === 'completed' || phase === 'failed') return progress;
-        if (message === 'Researching your topic') return Math.max(progress, 49);
-        if (message === 'Drafting slide content') return Math.max(progress, 89);
-        if (message === 'Finalizing your slide deck') return Math.max(progress, 99);
-        if (phase === 'research' && progress < 50) return Math.max(progress, 49);
-        if (phase === 'drafting' && progress < 90) return Math.max(progress, 89);
-        if (phase === 'finalizing' && progress < 100) return Math.max(progress, 99);
-        return progress;
-    };
-
-    const clearProgressInterval = () => {
-        if (progressIntervalRef.current) {
-            clearInterval(progressIntervalRef.current);
-            progressIntervalRef.current = null;
-        }
-    };
-
-    useEffect(() => {
-        const target = typeof generationProgress === 'number' ? generationProgress : undefined;
-
-        if (!isLoading || target === undefined) {
-            clearProgressInterval();
-            setDisplayProgress(target);
-            return;
-        }
-
-        setDisplayProgress(target);
-
-        clearProgressInterval();
-
-        const cap = getProgressCap(generationMessage, generationPhase, target);
-        if (cap <= target) {
-            return;
-        }
-
-        progressIntervalRef.current = setInterval(() => {
-            setDisplayProgress(prev => {
-                if (typeof prev !== 'number') return target;
-                if (prev >= cap) {
-                    clearProgressInterval();
-                    return cap;
-                }
-                return Math.min(cap, prev + 1);
-            });
-        }, PROGRESS_STEP_INTERVAL_MS);
-
-        return () => {
-            clearProgressInterval();
-        };
-    }, [generationProgress, generationMessage, generationPhase, isLoading]);
 
     const handleExportPPTX = async () => {
         if (readOnly) return;
@@ -591,14 +457,7 @@ export const SlideDeck: React.FC<SlideDeckProps> = ({
     };
 
     if (isLoading) {
-        return (
-            <Loader
-                progress={displayProgress}
-                message={generationMessage}
-                phase={generationPhase}
-                startedAtMs={generationStartedAtMs}
-            />
-        );
+        return <GeneratingBanner />;
     }
 
     if (error) {

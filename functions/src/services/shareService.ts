@@ -1,8 +1,8 @@
 import * as admin from 'firebase-admin';
 import { FieldValue } from 'firebase-admin/firestore';
 import * as crypto from 'crypto';
-import type { Slide, ProjectData, GeneratedImage } from '@shared/types';
-import { isPubliclyListable } from '@shared/types';
+import type { Slide, ProjectData, GeneratedImage, AttributionSource } from '@shared/types';
+import { isPubliclyListable, getAttribution } from '@shared/types';
 import { deriveThumbnailUrl, incrementViewCount, incrementRemixCount } from './publicDeckService';
 import { getOwnerDisplayName } from '../utils/ownerDisplayName';
 
@@ -99,6 +99,24 @@ export const createShareLink = async (ownerId: string, projectId: string) => {
     return { token };
 };
 
+const getAttributionForPreview = (
+    projectData: ProjectData
+): { parent?: AttributionSource; root?: AttributionSource } => getAttribution(projectData);
+
+const getCountsForPreview = async (token: string): Promise<{ viewCount: number; remixCount: number }> => {
+    try {
+        const indexSnap = await db.collection('publicDecks').doc(token).get();
+        if (!indexSnap.exists) return { viewCount: 0, remixCount: 0 };
+        const data = indexSnap.data() as { viewCount?: unknown; remixCount?: unknown };
+        return {
+            viewCount: typeof data.viewCount === 'number' ? data.viewCount : 0,
+            remixCount: typeof data.remixCount === 'number' ? data.remixCount : 0,
+        };
+    } catch {
+        return { viewCount: 0, remixCount: 0 };
+    }
+};
+
 export const getSharePreview = async (token: string) => {
     const shareRef = db.collection('shares').doc(token);
     const shareSnap = await shareRef.get();
@@ -120,6 +138,8 @@ export const getSharePreview = async (token: string) => {
     incrementViewCount(token);
 
     const thumbnailUrl = deriveThumbnailUrl(slides);
+    const counts = await getCountsForPreview(token);
+    const { parent, root } = getAttributionForPreview(projectData);
 
     return {
         ownerName,
@@ -130,6 +150,10 @@ export const getSharePreview = async (token: string) => {
             subject: projectData.subject,
         },
         slides: slides.map(sanitizeSlideForPreview),
+        viewCount: counts.viewCount,
+        remixCount: counts.remixCount,
+        ...(parent ? { parent } : {}),
+        ...(root ? { root } : {}),
         ...(thumbnailUrl ? { thumbnailUrl } : {}),
     };
 };
@@ -138,7 +162,7 @@ const copyProjectToUser = async (
     projectData: ProjectData,
     slides: Slide[],
     claimantId: string,
-    remix?: { shareToken: string; sourceTitle: string }
+    attribution: { parent: AttributionSource; root: AttributionSource }
 ) => {
     const projectRef = db.collection('users').doc(claimantId).collection('projects').doc();
     const {
@@ -149,6 +173,9 @@ const copyProjectToUser = async (
         shareToken: _shareToken,
         shareCreatedAt: _shareCreatedAt,
         remixedFrom: _remixedFrom,
+        parent: _parent,
+        root: _root,
+        isPublished: _isPublished,
         ...rest
     } = projectData as ProjectData & {
         userId?: string;
@@ -160,18 +187,14 @@ const copyProjectToUser = async (
         ...rest,
         userId: claimantId,
         status: 'completed',
+        isPublished: false,
         generationProgress: null,
         generationPhase: null,
         generationMessage: null,
         generationError: null,
         generationRequestId: null,
-        ...(remix ? {
-            remixedFrom: {
-                shareToken: remix.shareToken,
-                sourceTitle: remix.sourceTitle,
-                remixedAt: FieldValue.serverTimestamp(),
-            },
-        } : {}),
+        parent: attribution.parent,
+        root: attribution.root,
         createdAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp()
     });
@@ -230,10 +253,26 @@ export const claimShareLink = async (token: string, claimantId: string) => {
 
     assertPreviewable(projectData);
 
-    const newProjectId = await copyProjectToUser(projectData, slides, claimantId, {
+    const [sourceOwnerSnap] = await Promise.all([
+        db.collection('users').doc(shareData.ownerId).get(),
+    ]);
+    const sourceOwnerData = sourceOwnerSnap.exists
+        ? (sourceOwnerSnap.data() as { displayName?: string; email?: string })
+        : undefined;
+    const sourceAuthorName = getOwnerDisplayName(sourceOwnerData);
+
+    // Parent is the deck being claimed; root is inherited so credit travels N hops.
+    const sourceAttribution = getAttribution(projectData);
+    const parent: AttributionSource = {
         shareToken: token,
-        sourceTitle: projectData.title,
-    });
+        title: projectData.title,
+        ...(sourceAuthorName ? { authorName: sourceAuthorName } : {}),
+    };
+    const root: AttributionSource = sourceAttribution.root?.shareToken
+        ? sourceAttribution.root
+        : parent;
+
+    const newProjectId = await copyProjectToUser(projectData, slides, claimantId, { parent, root });
 
     await Promise.all([
         claimRef.set({
@@ -247,7 +286,11 @@ export const claimShareLink = async (token: string, claimantId: string) => {
         }, { merge: true })
     ]);
 
+    // Credit direct parent and original starter (no-op if unpublished / missing index).
     incrementRemixCount(token);
+    if (root.shareToken !== token) {
+        incrementRemixCount(root.shareToken);
+    }
 
     return { projectId: newProjectId, alreadyClaimed: false };
 };

@@ -24,6 +24,24 @@ export const GRADE_LEVELS = [
   "12th",
 ];
 
+export const ANALYTICS_EVENTS = {
+  SIGN_UP: 'sign_up',
+  LOGIN: 'login',
+  PROJECT_CREATED: 'project_created',
+  GENERATION_COMPLETED: 'generation_completed',
+  DECK_PUBLISHED: 'deck_published',
+  DECK_UNPUBLISHED: 'deck_unpublished',
+  DECK_VIEWED: 'deck_viewed',
+  DECK_REMIXED: 'deck_remixed',
+  EXPLORE_VIEWED: 'explore_viewed',
+} as const;
+
+export const QUICK_START_EXAMPLE = {
+  topic: 'The process of photosynthesis',
+  gradeLevel: '7th',
+  subject: 'Science',
+} as const;
+
 export const SUBJECTS = [
   "English Language Arts",
   "Health",
@@ -36,10 +54,10 @@ export const SUBJECTS = [
 ];
 
 // Model Constants
-export const MODEL_SLIDE_GENERATION = "gemini-3-flash-preview";
-export const MODEL_REPAIR_PASS = "gemini-3-flash-preview";
+export const MODEL_SLIDE_GENERATION = "gemini-3.5-flash-lite";
+export const MODEL_REPAIR_PASS = "gemini-3.5-flash-lite";
 export const MODEL_IMAGE_GENERATION = "gemini-3-pro-image-preview";
-export const MODEL_SPEC_REGENERATION = "gemini-3-flash-preview";
+export const MODEL_SPEC_REGENERATION = "gemini-3.5-flash-lite";
 
 // Image Generation Style Guidelines
 export const STYLE_GUIDELINES = `

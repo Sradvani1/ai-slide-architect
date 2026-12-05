@@ -216,6 +216,10 @@ Use Google Search to supplement the source material with additional details, con
     sections.push(`<research_instructions>
 You must derive your research ENTIRELY from the provided source material.
 </research_instructions>`.trim());
+  } else {
+    sections.push(`<research_instructions>
+Before writing, use Google Search to verify the key facts on the topic above, and base the report on what you find. Include specific facts, figures, and examples from the results.
+</research_instructions>`.trim());
   }
 
   return sections.join('\n\n').trim();

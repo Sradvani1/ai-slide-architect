@@ -11,7 +11,8 @@ import { createProject, updateProject, updateSlide, getProject, uploadFileToStor
 import { DEFAULT_NUM_SLIDES, DEFAULT_BULLETS_PER_SLIDE } from '../constants';
 import { ANALYTICS_EVENTS } from '@shared/constants';
 import { logAnalyticsEvent, logDeckPublishedOnce } from '../utils/analytics';
-import type { Slide, ProjectFile, RemixSource } from '../types';
+import type { Slide, ProjectFile } from '../types';
+import type { AttributionSource } from '@shared/types';
 
 interface EditorProps {
     user: User;
@@ -67,7 +68,18 @@ export const Editor: React.FC<EditorProps> = ({ user }) => {
     const [projectStatus, setProjectStatus] = useState<ProjectData['status']>(undefined);
     const [shareToken, setShareToken] = useState<string | null>(null);
     const [showSharePanel, setShowSharePanel] = useState(false);
-    const [remixedFrom, setRemixedFrom] = useState<RemixSource | undefined>(undefined);
+    const [parentAttribution, setParentAttribution] = useState<AttributionSource | undefined>(undefined);
+    const [rootAttribution, setRootAttribution] = useState<AttributionSource | undefined>(undefined);
+    const [isPublished, setIsPublished] = useState(false);
+    const [isPublishUpdating, setIsPublishUpdating] = useState(false);
+    const [justRemixed, setJustRemixed] = useState(false);
+
+    useEffect(() => {
+        if (sessionStorage.getItem('slidesedu_just_remixed') === '1') {
+            sessionStorage.removeItem('slidesedu_just_remixed');
+            setJustRemixed(true);
+        }
+    }, []);
 
     const saveTimeoutRef = React.useRef<NodeJS.Timeout | null>(null);
     const prevStatusRef = React.useRef<ProjectData['status'] | undefined>(undefined);
@@ -101,7 +113,13 @@ export const Editor: React.FC<EditorProps> = ({ user }) => {
                     setCurrentProjectId(project.id!);
                     setProjectStatus(project.status);
                     setShareToken(project.shareToken || null);
-                    setRemixedFrom(project.remixedFrom);
+                    const legacyParent = (project as { remixedFrom?: { shareToken: string; sourceTitle: string } }).remixedFrom;
+                    setParentAttribution(
+                        project.parent ??
+                        (legacyParent ? { shareToken: legacyParent.shareToken, title: legacyParent.sourceTitle } : undefined)
+                    );
+                    setRootAttribution(project.root);
+                    setIsPublished(project.isPublished === true);
                     setGenerationStartedAtMs(toMillis(project.generationStartedAt));
 
                     // Load files if they exist
@@ -142,7 +160,9 @@ export const Editor: React.FC<EditorProps> = ({ user }) => {
                 setShareCopied(false);
                 setShareToken(null);
                 setShowSharePanel(false);
-                setRemixedFrom(undefined);
+                setParentAttribution(undefined);
+                setRootAttribution(undefined);
+                setIsPublished(false);
                 setIsLoading(false);
             }
         };
@@ -196,7 +216,13 @@ export const Editor: React.FC<EditorProps> = ({ user }) => {
             setResearchContent(projectData.researchContent || '');
             setProjectStatus(projectData.status);
             setShareToken(projectData.shareToken || null);
-            setRemixedFrom(projectData.remixedFrom);
+            const liveLegacyParent = (projectData as { remixedFrom?: { shareToken: string; sourceTitle: string } }).remixedFrom;
+            setParentAttribution(
+                projectData.parent ??
+                (liveLegacyParent ? { shareToken: liveLegacyParent.shareToken, title: liveLegacyParent.sourceTitle } : undefined)
+            );
+            setRootAttribution(projectData.root);
+            setIsPublished(projectData.isPublished === true);
 
             // Handle timeout detection (10 mins)
             if (projectData.status === 'generating' && projectData.generationStartedAt) {
@@ -350,8 +376,8 @@ export const Editor: React.FC<EditorProps> = ({ user }) => {
                     await updateProject(user.uid, newProjectId, { files: uploadedProjectFiles });
                 }
 
-                // 3. Navigate to project page immediately (this triggers the Firestore listener)
-                navigate(`/project/${newProjectId}`, { replace: true });
+                // 3. Navigate to dashboard immediately (Firestore listener on dashboard picks up status changes)
+                navigate('/', { replace: true });
 
                 // 4. Start generation (fire and forget - updates Firestore directly)
                 try {
@@ -493,6 +519,25 @@ export const Editor: React.FC<EditorProps> = ({ user }) => {
         }
     }, [shareUrl]);
 
+    const handlePublishToggle = useCallback(async () => {
+        if (!user || !currentProjectId || isPublishUpdating || projectStatus !== 'completed') return;
+        setIsPublishUpdating(true);
+        setError(null);
+        const next = !isPublished;
+        try {
+            const projectRef = doc(db, 'users', user.uid, 'projects', currentProjectId);
+            await updateDoc(projectRef, { isPublished: next, updatedAt: serverTimestamp() });
+            setIsPublished(next);
+            logAnalyticsEvent(next ? ANALYTICS_EVENTS.DECK_PUBLISHED : ANALYTICS_EVENTS.DECK_UNPUBLISHED, {
+                project_id: currentProjectId,
+            });
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Failed to update publish status.');
+        } finally {
+            setIsPublishUpdating(false);
+        }
+    }, [user, currentProjectId, isPublishUpdating, isPublished, projectStatus]);
+
     const handleUpdateSlide = (index: number, patch: Partial<Slide>) => {
         setSlides(prevSlides => {
             if (!prevSlides) return prevSlides;
@@ -621,25 +666,53 @@ export const Editor: React.FC<EditorProps> = ({ user }) => {
             {/* Main Content */}
             <main id="main-content" className="flex-1 overflow-y-auto w-full relative scrollbar-thin scrollbar-thumb-slate-300 scrollbar-track-transparent h-full">
                 <div className="container mx-auto px-4 py-8 md:p-8 max-w-7xl pt-20 md:pt-8">
-                    {remixedFrom?.shareToken && (
-                        <div className="mb-6 flex flex-col sm:flex-row sm:items-center gap-3 rounded-xl border border-violet-200 bg-violet-50/80 px-4 py-3">
-                            <span className="inline-flex items-center gap-1.5 self-start rounded-md bg-violet-100 px-2.5 py-1 text-xs font-bold uppercase tracking-wide text-violet-700 border border-violet-200">
-                                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-3.5 h-3.5" aria-hidden="true">
-                                    <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182" />
-                                </svg>
-                                Remix
+                    {currentProjectId && projectStatus === 'completed' && (
+                        <div className="mb-4 flex flex-wrap items-center gap-2">
+                            <span
+                                className={`px-2 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider border ${
+                                    isPublished
+                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                        : 'bg-slate-100 text-slate-600 border-slate-200'
+                                }`}
+                            >
+                                {isPublished ? 'Live in Explore' : 'Draft — only you can see this'}
                             </span>
-                            <p className="text-sm text-primary-text">
-                                Based on{' '}
-                                <Link
-                                    to={`/share/${remixedFrom.shareToken}`}
-                                    className="font-semibold text-primary hover:underline"
-                                >
-                                    {remixedFrom.sourceTitle}
-                                </Link>
-                                . Customize it for your classroom.
-                            </p>
+                            <button
+                                type="button"
+                                onClick={() => void handlePublishToggle()}
+                                disabled={isPublishUpdating}
+                                className="px-3 py-1.5 rounded-lg bg-primary text-white text-xs font-semibold hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed min-h-[36px]"
+                            >
+                                {isPublishUpdating ? 'Saving…' : isPublished ? 'Unpublish' : 'Publish to Explore'}
+                            </button>
                         </div>
+                    )}
+                    {justRemixed && (
+                        <p className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[13px] text-emerald-800">
+                            Saved to your Studio as a private draft — customize it, then publish your version.
+                        </p>
+                    )}
+                    {(parentAttribution?.shareToken || rootAttribution?.shareToken) && (
+                        <p className="mb-6 text-[13px] text-secondary-text">
+                            {parentAttribution?.shareToken ? (
+                                <>
+                                    Based on{' '}
+                                    <Link
+                                        to={`/share/${parentAttribution.shareToken}`}
+                                        className="font-semibold text-primary hover:underline"
+                                    >
+                                        {parentAttribution.title}
+                                    </Link>
+                                </>
+                            ) : null}
+                            {parentAttribution?.shareToken && rootAttribution?.shareToken && rootAttribution.shareToken !== parentAttribution.shareToken ? ' • ' : null}
+                            {rootAttribution?.shareToken && (!parentAttribution?.shareToken || rootAttribution.shareToken !== parentAttribution.shareToken) ? (
+                                <>
+                                    Started by{' '}
+                                    {rootAttribution.title}
+                                </>
+                            ) : null}
+                        </p>
                     )}
                     <SlideDeck
                         slides={slides}

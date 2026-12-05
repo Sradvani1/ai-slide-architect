@@ -2,16 +2,21 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { User, signOut } from 'firebase/auth';
 import { auth, db } from '../firebaseConfig';
-import { ProjectData, deleteProject } from '../services/projectService';
-import { collection, query, orderBy, onSnapshot, getDocs, limit, Timestamp } from 'firebase/firestore';
+import { ProjectData, createProject, deleteProject } from '../services/projectService';
+import { collection, doc, query, orderBy, onSnapshot, getDocs, limit, Timestamp, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { isError, isFirestoreTimestamp } from '../utils/typeGuards';
 import { GRADE_LEVELS, SUBJECTS } from '@shared/constants';
+import { ANALYTICS_EVENTS } from '@shared/constants';
+import { logAnalyticsEvent } from '../utils/analytics';
 import { PptxIcon } from './icons';
 import type { Slide } from '../types';
 
-type DeckTypeFilter = 'all' | 'originals' | 'remixes';
+type PublishFilter = 'all' | 'drafts' | 'published';
 
-const isRemix = (project: ProjectData): boolean => Boolean(project.remixedFrom?.shareToken);
+const isPublishedDeck = (project: ProjectData): boolean => project.isPublished === true;
+
+const getParentTitle = (project: ProjectData): string | undefined =>
+    project.parent?.title || (project as { remixedFrom?: { sourceTitle?: string } }).remixedFrom?.sourceTitle;
 
 interface DashboardProps {
     user: User;
@@ -24,7 +29,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
     const [filterGradeLevel, setFilterGradeLevel] = useState('');
     const [filterSubject, setFilterSubject] = useState('');
     const [filterSectionOpen, setFilterSectionOpen] = useState(false);
-    const [deckTypeFilter, setDeckTypeFilter] = useState<DeckTypeFilter>('all');
+    const [publishFilter, setPublishFilter] = useState<PublishFilter>('all');
+    const [actionError, setActionError] = useState<string | null>(null);
 
     const isNewUser = sessionStorage.getItem('slidesedu_is_new_user') === '1';
     const firstName = user.displayName ? user.displayName.split(' ')[0] : 'User';
@@ -32,19 +38,19 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
         ? `Welcome, ${firstName}`
         : `Welcome back, ${firstName}`;
 
-    const remixCount = useMemo(() => projects.filter(isRemix).length, [projects]);
-    const originalCount = projects.length - remixCount;
+    const publishedCount = useMemo(() => projects.filter(isPublishedDeck).length, [projects]);
+    const draftCount = projects.length - publishedCount;
 
     const filteredProjects = useMemo(() => {
         return projects.filter(
             (p) =>
-                (deckTypeFilter === 'all' ||
-                    (deckTypeFilter === 'remixes' && isRemix(p)) ||
-                    (deckTypeFilter === 'originals' && !isRemix(p))) &&
+                (publishFilter === 'all' ||
+                    (publishFilter === 'published' && isPublishedDeck(p)) ||
+                    (publishFilter === 'drafts' && !isPublishedDeck(p))) &&
                 (filterGradeLevel === '' || p.gradeLevel === filterGradeLevel) &&
                 (filterSubject === '' || p.subject === filterSubject)
         );
-    }, [projects, filterGradeLevel, filterSubject, deckTypeFilter]);
+    }, [projects, filterGradeLevel, filterSubject, publishFilter]);
 
     useEffect(() => {
         if (!user?.uid) return;
@@ -64,9 +70,13 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
                         ...projectMetadata
                     };
 
-                    const slidesRef = collection(doc.ref, 'slides');
-                    const slidesSnapshot = await getDocs(slidesRef);
-                    const slides = slidesSnapshot.docs.map(slideDoc => slideDoc.data() as Slide);
+                    // Skip slides subcollection read for generating projects — count is unreliable mid-write
+                    let slides: Slide[] = [];
+                    if (projectData.status !== 'generating') {
+                        const slidesRef = collection(doc.ref, 'slides');
+                        const slidesSnapshot = await getDocs(slidesRef);
+                        slides = slidesSnapshot.docs.map(slideDoc => slideDoc.data() as Slide);
+                    }
 
                     return {
                         ...projectData,
@@ -91,9 +101,12 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
                 fallbackUnsubscribe = onSnapshot(fallbackQuery, async (fallbackSnapshot) => {
                     const fallbackData = await Promise.all(fallbackSnapshot.docs.map(async (doc) => {
                         const projectMetadata = doc.data() as Omit<ProjectData, 'id'>;
-                        const slidesRef = collection(db, 'users', user.uid, 'projects', doc.id, 'slides');
-                        const slidesSnapshot = await getDocs(slidesRef);
-                        const slides = slidesSnapshot.docs.map(slideDoc => slideDoc.data() as Slide);
+                        let slides: Slide[] = [];
+                        if (projectMetadata.status !== 'generating') {
+                            const slidesRef = collection(db, 'users', user.uid, 'projects', doc.id, 'slides');
+                            const slidesSnapshot = await getDocs(slidesRef);
+                            slides = slidesSnapshot.docs.map(slideDoc => slideDoc.data() as Slide);
+                        }
                         return { id: doc.id, ...projectMetadata, slides } as ProjectData;
                     }));
 
@@ -129,6 +142,66 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
         if (window.confirm("Are you sure you want to delete this project?")) {
             await deleteProject(user.uid, projectId);
             setProjects(prev => prev.filter(p => p.id !== projectId));
+        }
+    };
+
+    const handlePublish = async (e: React.MouseEvent, projectId: string) => {
+        e.stopPropagation();
+        setActionError(null);
+        try {
+            await updateDoc(doc(db, 'users', user.uid, 'projects', projectId), {
+                isPublished: true,
+                updatedAt: serverTimestamp(),
+            });
+            setProjects(prev => prev.map(p => (p.id === projectId ? { ...p, isPublished: true } : p)));
+            logAnalyticsEvent(ANALYTICS_EVENTS.DECK_PUBLISHED, { project_id: projectId });
+        } catch (err) {
+            setActionError(err instanceof Error ? err.message : 'Failed to publish deck.');
+        }
+    };
+
+    const handleUnpublish = async (e: React.MouseEvent, projectId: string) => {
+        e.stopPropagation();
+        setActionError(null);
+        try {
+            await updateDoc(doc(db, 'users', user.uid, 'projects', projectId), {
+                isPublished: false,
+                updatedAt: serverTimestamp(),
+            });
+            setProjects(prev => prev.map(p => (p.id === projectId ? { ...p, isPublished: false } : p)));
+            logAnalyticsEvent(ANALYTICS_EVENTS.DECK_UNPUBLISHED, { project_id: projectId });
+        } catch (err) {
+            setActionError(err instanceof Error ? err.message : 'Failed to unpublish deck.');
+        }
+    };
+
+    const handleDuplicate = async (e: React.MouseEvent, project: ProjectData) => {
+        e.stopPropagation();
+        setActionError(null);
+        if (project.status !== 'completed') {
+            setActionError('Only completed decks can be duplicated.');
+            return;
+        }
+        try {
+            const cleanSlides = (project.slides ?? []).map((slide) => ({
+                ...slide,
+                generatedImages: (slide.generatedImages ?? []).map(({ downloadToken: _downloadToken, ...img }) => img),
+            }));
+            const newId = await createProject(user.uid, {
+                title: `${project.title || 'Untitled Deck'} (variant)`,
+                topic: project.topic,
+                gradeLevel: project.gradeLevel,
+                subject: project.subject,
+                additionalInstructions: project.additionalInstructions,
+                slides: cleanSlides,
+                sources: project.sources,
+                researchContent: project.researchContent,
+                status: 'completed',
+                isPublished: false,
+            });
+            navigate(`/project/${newId}`);
+        } catch (err) {
+            setActionError(err instanceof Error ? err.message : 'Failed to duplicate deck.');
         }
     };
 
@@ -198,19 +271,10 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
                     <div>
                         <h1 className="text-3xl font-bold text-primary-text tracking-tight">{welcomeHeading}</h1>
                         <p className="text-secondary-text mt-2 max-w-xl">
-                            Browse decks from other teachers, or create and share your own.
+                            Your studio is private — publish your best decks to Explore.
                         </p>
                     </div>
                     <div className="flex flex-col sm:flex-row gap-3 w-full md:w-auto">
-                        <Link
-                            to="/explore"
-                            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg border border-primary/30 text-sm font-semibold text-primary hover:bg-primary/5 transition-colors min-h-[44px]"
-                        >
-                            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-4 h-4" aria-hidden="true">
-                                <path strokeLinecap="round" strokeLinejoin="round" d="M12 21a9.004 9.004 0 0 0 8.716-6.747M12 21a9.004 9.004 0 0 1-8.716-6.747M12 21c2.485 0 4.5-4.03 4.5-9S14.485 3 12 3m0 18c-2.485 0-4.5-4.03-4.5-9S9.515 3 12 3m0 0a8.997 8.997 0 0 1 7.843 4.582M12 3a8.997 8.997 0 0 0-7.843 4.582m15.686 0A11.953 11.953 0 0 1 12 10.5c-2.998 0-5.74-1.1-7.843-2.918m15.686 0A8.959 8.959 0 0 1 21 12c0 .778-.099 1.533-.284 2.253m0 0A17.919 17.919 0 0 1 12 16.5a17.92 17.92 0 0 1-8.716-2.247m0 0A8.966 8.966 0 0 1 3 12c0-1.064.208-2.082.584-3m0 0A11.953 11.953 0 0 1 12 4.5" />
-                            </svg>
-                            Explore Decks
-                        </Link>
                         <button
                             onClick={() => navigate('/new')}
                             className="btn-primary flex items-center justify-center space-x-2 px-5 py-2.5 shadow-md shadow-primary/10 hover:shadow-lg hover:shadow-primary/20 transition-all text-sm font-semibold min-h-[44px]"
@@ -228,20 +292,20 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
                         <div
                             className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-neutral-bg border border-border-light"
                             role="group"
-                            aria-label="Filter by deck type"
+                            aria-label="Filter by publish status"
                         >
                             {([
                                 { id: 'all' as const, label: 'All', count: projects.length },
-                                { id: 'originals' as const, label: 'My Originals', count: originalCount },
-                                { id: 'remixes' as const, label: 'Remixes', count: remixCount },
+                                { id: 'drafts' as const, label: 'Drafts', count: draftCount },
+                                { id: 'published' as const, label: 'Published', count: publishedCount },
                             ]).map(({ id, label, count }) => (
                                 <button
                                     key={id}
                                     type="button"
-                                    onClick={() => setDeckTypeFilter(id)}
-                                    aria-pressed={deckTypeFilter === id}
+                                    onClick={() => setPublishFilter(id)}
+                                    aria-pressed={publishFilter === id}
                                     className={`px-4 py-2 rounded-md text-sm font-semibold transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 ${
-                                        deckTypeFilter === id
+                                        publishFilter === id
                                             ? 'bg-white text-primary shadow-sm border border-primary/15'
                                             : 'text-secondary-text hover:text-primary-text'
                                     }`}
@@ -360,8 +424,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
                         <h3 className="text-xl font-bold text-primary-text mb-2">No projects yet</h3>
                         <p className="text-secondary-text mb-6">
                             {isNewUser
-                                ? 'Explore decks from other teachers, or start your first original deck.'
-                                : 'Explore decks from other teachers, or create a new original deck.'}
+                                ? 'Start your first deck — it stays private until you publish your best to Explore.'
+                                : 'Create a deck — it stays private until you publish your best to Explore.'}
                         </p>
                         <div className="flex flex-col sm:flex-row gap-3">
                             <Link
@@ -381,23 +445,23 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
                 ) : filteredProjects.length === 0 ? (
                     <div className="flex flex-col items-center justify-center py-20 bg-surface rounded-2xl border border-slate-200 shadow-sm">
                         <h3 className="text-xl font-bold text-primary-text mb-2">
-                            {deckTypeFilter === 'remixes'
-                                ? 'No remixes yet'
-                                : deckTypeFilter === 'originals'
-                                    ? 'No original decks match these filters'
+                            {publishFilter === 'published'
+                                ? 'Nothing published yet'
+                                : publishFilter === 'drafts'
+                                    ? 'No drafts match these filters'
                                     : 'No decks match these filters'}
                         </h3>
                         <p className="text-secondary-text mb-6 text-center max-w-md">
-                            {deckTypeFilter === 'remixes'
-                                ? 'Remix a deck from Explore — it will show up here with a Remix tag.'
-                                : 'Try changing the filters above, or browse Explore for decks to remix.'}
+                            {publishFilter === 'published'
+                                ? 'Publish your best deck to share it in Explore.'
+                                : 'Try changing the filters above, or create a variant to experiment privately.'}
                         </p>
                         <div className="flex flex-col sm:flex-row gap-3">
-                            {(deckTypeFilter !== 'all' || filterGradeLevel !== '' || filterSubject !== '') && (
+                            {(publishFilter !== 'all' || filterGradeLevel !== '' || filterSubject !== '') && (
                                 <button
                                     type="button"
                                     onClick={() => {
-                                        setDeckTypeFilter('all');
+                                        setPublishFilter('all');
                                         setFilterGradeLevel('');
                                         setFilterSubject('');
                                     }}
@@ -416,6 +480,10 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
                         </div>
                     </div>
                 ) : (
+                    <>
+                    {actionError && (
+                        <p className="mb-4 text-sm text-red-600" role="alert">{actionError}</p>
+                    )}
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
                         {/* Create New Card (Inline Option) */}
                         <Link
@@ -432,7 +500,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
 
                         {filteredProjects.map((project) => {
                             const isGenerating = project.status === 'generating';
-                            const projectIsRemix = isRemix(project);
+                            const published = isPublishedDeck(project);
+                            const parentTitle = getParentTitle(project);
                             return (
                             <div
                                 key={project.id}
@@ -443,41 +512,14 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
                                     border border-[rgba(0,0,0,0.06)] 
                                     shadow-[0_1px_3px_rgba(0,0,0,0.08)] 
                                     bg-surface 
-                                    hover:shadow-[0_4px_12px_rgba(0,0,0,0.12)] 
-                                    hover:-translate-y-0.5 
-                                    transition-transform transition-shadow duration-150 ease-out 
                                     relative flex flex-col min-h-[140px]
                                     ${isGenerating
-                                        ? 'opacity-75 cursor-wait pointer-events-none'
-                                        : ''
+                                        ? 'cursor-default opacity-60'
+                                        : 'hover:shadow-[0_4px_12px_rgba(0,0,0,0.12)] hover:-translate-y-0.5 transition-transform transition-shadow duration-150 ease-out'
                                     }
                                 `}
                             >
-                                {/* Status Indicators for Generating */}
-                                {project.status === 'generating' && (
-                                    <>
-                                        {/* Animated border pulse */}
-                                        <div
-                                            className="absolute inset-0 rounded-xl border-2 border-primary/30 pointer-events-none animate-pulse"
-                                            style={{
-                                                animation: typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-                                                    ? 'none'
-                                                    : undefined
-                                            }}
-                                        />
-
-                                        {/* Subtle corner indicator (Top Left) */}
-                                        <div className="absolute top-3 left-3 z-10">
-                                            <div className="relative flex h-2 w-2">
-                                                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-primary opacity-75"></span>
-                                                <span className="relative inline-flex rounded-full h-2 w-2 bg-primary"></span>
-                                            </div>
-                                        </div>
-
-                                        {/* Subtle overlay */}
-                                        <div className="absolute inset-0 bg-white/40 rounded-xl pointer-events-none" />
-                                    </>
-                                )}
+                                {/* No special status indicators for generating — kept simple */}
                                 {project.status === 'failed' && (
                                     <div className="absolute top-3 left-3 bg-red-50 text-red-600 px-2 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider border border-red-200 flex items-center gap-2">
                                         Failed
@@ -492,17 +534,6 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
                                         </button>
                                     </div>
                                 )}
-                                {projectIsRemix && project.status !== 'generating' && project.status !== 'failed' && (
-                                    <span
-                                        className="absolute bottom-3 right-3 z-10 flex h-7 w-7 items-center justify-center rounded-full bg-violet-50 text-violet-600 border border-violet-200/80 shadow-sm"
-                                        title="Remix"
-                                        aria-label="Remix"
-                                    >
-                                        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-3.5 h-3.5" aria-hidden="true">
-                                            <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182" />
-                                        </svg>
-                                    </span>
-                                )}
                                 {/* Delete Action (Top Right) */}
                                 {project.status !== 'generating' && (
                                     <button
@@ -516,16 +547,32 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
                                         </svg>
                                     </button>
                                 )}
+                                {/* Publish status pill */}
+                                {project.status !== 'generating' && project.status !== 'failed' && (
+                                    <span
+                                        className={`absolute top-3 left-3 px-2 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider border ${
+                                            published
+                                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                : 'bg-slate-100 text-slate-600 border-slate-200'
+                                        }`}
+                                    >
+                                        {published ? 'Live in Explore' : 'Draft'}
+                                    </span>
+                                )}
 
                                 {isGenerating ? (
                                     <div className="w-full h-full text-left">
-                                        {/* Row 1: Title (Primary Focus) */}
-                                        <h3 className="font-semibold text-[20px] text-primary-text leading-tight line-clamp-2 pr-6 mb-3 group-hover/card:text-primary transition-colors">
+                                        <div className="flex items-center gap-2 mb-2">
+                                            <svg className="animate-spin h-4 w-4 text-primary" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                                                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                                                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                                            </svg>
+                                            <span className="text-sm text-secondary-text font-medium">Generating…</span>
+                                        </div>
+                                        <h3 className="font-semibold text-[20px] text-primary-text leading-tight line-clamp-2 pr-6 mb-3">
                                             {project.title || "Untitled Project"}
                                         </h3>
-
-                                        {/* Row 2: Badge Row (Categorical Metadata) */}
-                                        <div className="flex items-center gap-2 mb-4">
+                                        <div className="flex items-center gap-2">
                                             {project.subject && (
                                                 <span className="bg-[#E8F4F8] text-[#2180EA] px-2 py-1 rounded-[12px] text-[11px] uppercase tracking-[0.5px] font-bold">
                                                     {project.subject}
@@ -535,18 +582,6 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
                                                 {project.gradeLevel || 'N/A'}
                                             </span>
                                         </div>
-
-                                        {/* Row 3: Metadata Row (Temporal/Quantitative) */}
-                                        <div className="mt-auto flex items-center text-[13px] text-[#627C81]">
-                                            <span className="flex items-center">
-                                                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-3.5 h-3.5 mr-1.5" aria-hidden="true">
-                                                    <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z" />
-                                                </svg>
-                                                {project.slides?.length ? Math.max(0, project.slides.length - 1) : 0}
-                                            </span>
-                                            <span className="mx-2">•</span>
-                                            <span>{formatDate(project.updatedAt)}</span>
-                                        </div>
                                     </div>
                                 ) : (
                                     <>
@@ -555,12 +590,12 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
                                             className="w-full flex-1 text-left block"
                                         >
                                             {/* Row 1: Title (Primary Focus) */}
-                                            <h3 className="font-semibold text-[20px] text-primary-text leading-tight line-clamp-2 pr-6 mb-3 group-hover/card:text-primary transition-colors">
+                                            <h3 className="font-semibold text-[20px] text-primary-text leading-tight line-clamp-2 pr-6 mb-2 group-hover/card:text-primary transition-colors">
                                                 {project.title || "Untitled Project"}
                                             </h3>
-                                            {projectIsRemix && project.remixedFrom?.sourceTitle && (
-                                                <p className="text-xs text-violet-700/90 mb-3 line-clamp-1">
-                                                    From: {project.remixedFrom.sourceTitle}
+                                            {parentTitle && (
+                                                <p className="text-xs text-secondary-text/80 mb-3 line-clamp-1">
+                                                    Based on {parentTitle}
                                                 </p>
                                             )}
 
@@ -577,7 +612,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
                                             </div>
 
                                             {/* Row 3: Metadata Row (Temporal/Quantitative) */}
-                                            <div className={`mt-auto flex items-center text-[13px] text-[#627C81] ${projectIsRemix ? 'pr-9' : ''}`}>
+                                            <div className="mt-auto flex items-center text-[13px] text-[#627C81]">
                                                 <span className="flex items-center">
                                                     <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-3.5 h-3.5 mr-1.5" aria-hidden="true">
                                                         <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z" />
@@ -588,12 +623,54 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
                                                 <span>{formatDate(project.updatedAt)}</span>
                                             </div>
                                         </Link>
+                                        {!isGenerating && (
+                                            <div className="mt-4 flex flex-wrap gap-2 border-t border-[rgba(0,0,0,0.06)] pt-4">
+                                                {published ? (
+                                                    <>
+                                                        {project.shareToken && (
+                                                            <Link
+                                                                to={`/share/${project.shareToken}`}
+                                                                onClick={(e) => e.stopPropagation()}
+                                                                className="px-3 py-2 rounded-lg border border-primary/30 text-xs font-semibold text-primary hover:bg-primary/5 transition-colors min-h-[40px] inline-flex items-center"
+                                                            >
+                                                                View public
+                                                            </Link>
+                                                        )}
+                                                        <button
+                                                            type="button"
+                                                            onClick={(e) => handleUnpublish(e, project.id!)}
+                                                            className="px-3 py-2 rounded-lg border border-border-light text-xs font-semibold text-secondary-text hover:text-primary-text hover:border-primary/30 transition-colors min-h-[40px]"
+                                                        >
+                                                            Unpublish
+                                                        </button>
+                                                    </>
+                                                ) : (
+                                                    <button
+                                                        type="button"
+                                                        onClick={(e) => handlePublish(e, project.id!)}
+                                                        disabled={project.status !== 'completed'}
+                                                        className="px-3 py-2 rounded-lg bg-primary text-white text-xs font-semibold hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed min-h-[40px]"
+                                                    >
+                                                        Publish to Explore
+                                                    </button>
+                                                )}
+                                                <button
+                                                    type="button"
+                                                    onClick={(e) => handleDuplicate(e, project)}
+                                                    disabled={project.status !== 'completed'}
+                                                    className="px-3 py-2 rounded-lg border border-border-light text-xs font-semibold text-secondary-text hover:text-primary-text hover:border-primary/30 transition-colors min-h-[40px] disabled:opacity-50 disabled:cursor-not-allowed"
+                                                >
+                                                    Make a variant
+                                                </button>
+                                            </div>
+                                        )}
                                     </>
                                 )}
                             </div>
                         );
                         })}
                     </div>
+                    </>
                 )}
             </main>
         </div>

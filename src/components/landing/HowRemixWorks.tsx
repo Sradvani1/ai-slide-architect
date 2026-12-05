@@ -5,27 +5,27 @@ export const HowRemixWorks: React.FC = () => {
         {
             number: '1',
             title: 'View',
-            description: 'Browse public decks on Explore or open a shared link.',
+            description: 'Browse the best published decks on Explore or open a shared link.',
         },
         {
             number: '2',
             title: 'Sign in',
-            description: 'Create a free account to save your copy.',
+            description: 'Create a free account to save your private copy.',
         },
         {
             number: '3',
-            title: 'Copy',
-            description: 'Remix adds the deck to your dashboard.',
+            title: 'Remix',
+            description: 'Copy it to your Studio as a private draft.',
         },
         {
             number: '4',
-            title: 'Edit',
-            description: 'Customize slides, notes, and images.',
+            title: 'Customize',
+            description: 'Edit slides, notes, and images for your class.',
         },
         {
             number: '5',
-            title: 'Export',
-            description: 'Download PowerPoint or speaker notes.',
+            title: 'Publish',
+            description: 'Share your best version to Explore with credit to the original.',
         },
     ];
 

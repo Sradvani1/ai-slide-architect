@@ -53,7 +53,7 @@ const getEmptyStateCopy = (gradeLevel: string, subject: string): { heading: stri
     }
     return {
         heading: 'No public decks yet.',
-        subtext: 'Public decks appear here automatically when teachers finish creating.',
+        subtext: 'Publish your best deck from Studio to share it here.',
     };
 };
 
@@ -236,7 +236,7 @@ export const ExplorePage: React.FC<ExplorePageProps> = ({ user }) => {
                 <div className="mb-8">
                     <h1 className="text-3xl font-bold text-primary-text">Explore</h1>
                     <p className="text-secondary-text mt-2">
-                        Discover free slide decks from teachers — preview and remix for your classroom.
+                        Discover the best decks from teachers — remix one to make it your own, then publish your version.
                     </p>
                 </div>
 

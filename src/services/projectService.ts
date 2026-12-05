@@ -157,6 +157,18 @@ export interface ProjectData {
     shareToken?: string;
     shareCreatedAt?: Timestamp;
     publishedAt?: Timestamp;
+    isPublished?: boolean;
+    parent?: {
+        shareToken: string;
+        title: string;
+        authorName?: string;
+    };
+    root?: {
+        shareToken: string;
+        title: string;
+        authorName?: string;
+    };
+    /** @deprecated Legacy remix marker; prefer parent/root. */
     remixedFrom?: {
         shareToken: string;
         sourceTitle: string;
@@ -230,8 +242,18 @@ export const updateProject = async (userId: string, projectId: string, data: Par
     try {
         const projectRef = doc(db, 'users', userId, 'projects', projectId);
 
-        // Safety: If 'slides' is accidentally passed, strip it to prevent root bloat re-introduction
-        const { slides: _slides, ...safeData } = data;
+        // Safety: strip slides and server-written fields (parent/root/share/publishedAt);
+        // isPublished is the only publish field clients may toggle.
+        const {
+            slides: _slides,
+            parent: _parent,
+            root: _root,
+            remixedFrom: _remixedFrom,
+            shareToken: _shareToken,
+            shareCreatedAt: _shareCreatedAt,
+            publishedAt: _publishedAt,
+            ...safeData
+        } = data;
 
         if (Object.keys(safeData).length > 0) {
             await updateDoc(projectRef, {
