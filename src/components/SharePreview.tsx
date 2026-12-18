@@ -86,6 +86,7 @@ export const SharePreview: React.FC<SharePreviewProps> = ({ user }) => {
         title: pageTitle,
         description: pageDescription,
         canonical: pageCanonical,
+        robots: preview && !preview.isPublished ? 'noindex' : undefined,
         openGraph,
         jsonLd,
     });
@@ -245,7 +246,7 @@ export const SharePreview: React.FC<SharePreviewProps> = ({ user }) => {
                 </div>
                 <div className="flex items-center gap-2">
                     <button
-                        onClick={() => navigate('/new')}
+                        onClick={() => navigate(user ? '/new' : '/')}
                         className="px-4 py-2 text-sm font-semibold text-primary border border-primary/30 rounded-lg hover:bg-primary/5 transition-colors min-h-[44px]"
                     >
                         Create

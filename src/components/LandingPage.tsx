@@ -3,6 +3,7 @@ import { Hero } from './landing/Hero';
 import { Features } from './landing/Features';
 import { HowRemixWorks } from './landing/HowRemixWorks';
 import { UseCases } from './landing/UseCases';
+import { FeaturedDecks } from './landing/FeaturedDecks';
 import { Footer } from './landing/Footer';
 import { Auth } from './Auth';
 import { Modal } from './Modal';
@@ -32,6 +33,7 @@ export const LandingPage: React.FC = () => {
 
             <main id="main-content">
                 <Hero onCreateOwn={handleGetStarted} />
+                <FeaturedDecks onCreateDeck={handleGetStarted} />
                 <HowRemixWorks />
                 <Features />
                 <UseCases />

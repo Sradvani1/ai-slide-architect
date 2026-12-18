@@ -5,13 +5,13 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { User } from 'firebase/auth';
 import { InputForm } from './InputForm';
 import { SlideDeck } from './SlideDeck';
-import { generateSlidesFromDocument } from '../services/geminiService';
+import { generateSlidesFromDocument, extractTextFromImage } from '../services/geminiService';
 import { buildShareUrl } from '../services/shareService';
-import { createProject, updateProject, updateSlide, getProject, uploadFileToStorage, ProjectData } from '../services/projectService';
+import { createProject, updateProject, updateSlide, getProject, uploadFileToStorage } from '../services/projectService';
 import { DEFAULT_NUM_SLIDES, DEFAULT_BULLETS_PER_SLIDE } from '../constants';
 import { ANALYTICS_EVENTS } from '@shared/constants';
 import { logAnalyticsEvent, logDeckPublishedOnce } from '../utils/analytics';
-import type { Slide, ProjectFile } from '../types';
+import type { Slide, ProjectFile, ProjectData } from '../types';
 import type { AttributionSource } from '@shared/types';
 
 interface EditorProps {
@@ -26,6 +26,56 @@ const toMillis = (value: any): number | undefined => {
     return Number.isNaN(parsed) ? undefined : parsed;
 };
 
+const readFileAsBase64 = (file: File): Promise<string> => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+        const result = reader.result as string;
+        resolve(result.split(',')[1] || '');
+    };
+    reader.onerror = () => reject(reader.error ?? new Error(`Failed to read ${file.name}`));
+    reader.readAsDataURL(file);
+});
+
+type UploadedFileEntry = {
+    file?: File;
+    name: string;
+    content: string;
+    size: number;
+    downloadUrl?: string;
+    storagePath?: string;
+    mimeType?: string;
+    inputTokens?: number;
+    outputTokens?: number;
+    pendingOcr?: boolean;
+};
+
+/** Uploads not-yet-persisted files and returns the full ProjectFile list. */
+const persistProjectFiles = async (
+    userId: string,
+    projectId: string,
+    files: UploadedFileEntry[]
+): Promise<ProjectFile[]> => {
+    const projectFiles: ProjectFile[] = [];
+    for (const fileData of files) {
+        if (fileData.storagePath && fileData.downloadUrl) {
+            projectFiles.push({
+                id: crypto.randomUUID(),
+                name: fileData.name,
+                storagePath: fileData.storagePath,
+                downloadUrl: fileData.downloadUrl,
+                mimeType: fileData.mimeType || 'application/octet-stream',
+                size: fileData.size,
+                extractedContent: fileData.content
+            });
+        } else if (fileData.file) {
+            const projectFile = await uploadFileToStorage(userId, projectId, fileData.file);
+            projectFile.extractedContent = fileData.content;
+            projectFiles.push(projectFile);
+        }
+    }
+    return projectFiles;
+};
+
 
 
 export const Editor: React.FC<EditorProps> = ({ user }) => {
@@ -37,16 +87,7 @@ export const Editor: React.FC<EditorProps> = ({ user }) => {
     const [projectTopic, setProjectTopic] = useState('');
     const [gradeLevel, setGradeLevel] = useState('');
     const [subject, setSubject] = useState('');
-    const [uploadedFiles, setUploadedFiles] = useState<{
-        file?: File;
-        name: string;
-        content: string;
-        size: number;
-        downloadUrl?: string;
-        storagePath?: string;
-        inputTokens?: number;
-        outputTokens?: number;
-    }[]>([]);
+    const [uploadedFiles, setUploadedFiles] = useState<UploadedFileEntry[]>([]);
     const [numSlides, setNumSlides] = useState<number>(DEFAULT_NUM_SLIDES);
     const [useWebSearch, setUseWebSearch] = useState<boolean>(true);
     const [bulletsPerSlide, setBulletsPerSlide] = useState<number>(DEFAULT_BULLETS_PER_SLIDE);
@@ -73,6 +114,7 @@ export const Editor: React.FC<EditorProps> = ({ user }) => {
     const [isPublished, setIsPublished] = useState(false);
     const [isPublishUpdating, setIsPublishUpdating] = useState(false);
     const [justRemixed, setJustRemixed] = useState(false);
+    const [isGenerationStuck, setIsGenerationStuck] = useState(false);
 
     useEffect(() => {
         if (sessionStorage.getItem('slidesedu_just_remixed') === '1') {
@@ -81,7 +123,6 @@ export const Editor: React.FC<EditorProps> = ({ user }) => {
         }
     }, []);
 
-    const saveTimeoutRef = React.useRef<NodeJS.Timeout | null>(null);
     const prevStatusRef = React.useRef<ProjectData['status'] | undefined>(undefined);
     const prevStatusInitializedRef = React.useRef(false);
     const slidesCountRef = React.useRef(0);
@@ -129,7 +170,8 @@ export const Editor: React.FC<EditorProps> = ({ user }) => {
                             content: f.extractedContent || '', // Use stored content if available
                             size: f.size,
                             downloadUrl: f.downloadUrl,
-                            storagePath: f.storagePath
+                            storagePath: f.storagePath,
+                            mimeType: f.mimeType
                         })));
                     }
                     // Only set isLoading(false) if project is NOT generating
@@ -202,12 +244,6 @@ export const Editor: React.FC<EditorProps> = ({ user }) => {
                     subject: projectData.subject,
                     slide_count: slidesCountRef.current,
                 });
-                if (projectData.status === 'completed') {
-                    logDeckPublishedOnce(projectId, {
-                        grade_level: projectData.gradeLevel,
-                        subject: projectData.subject,
-                    });
-                }
             }
             prevStatusRef.current = nextStatus;
 
@@ -239,9 +275,12 @@ export const Editor: React.FC<EditorProps> = ({ user }) => {
                 setGenerationProgress(projectData.generationProgress);
                 setGenerationPhase(projectData.generationPhase);
                 setGenerationMessage(projectData.generationMessage);
-                setGenerationStartedAtMs(toMillis(projectData.generationStartedAt));
+                const startMs = toMillis(projectData.generationStartedAt);
+                setGenerationStartedAtMs(startMs);
+                setIsGenerationStuck(Boolean(startMs && Date.now() - startMs > 10 * 60 * 1000));
             } else if (projectData.status === 'completed') {
                 setIsLoading(false);
+                setIsGenerationStuck(false);
                 setGenerationProgress(100);
                 setGenerationPhase(projectData.generationPhase || 'completed');
                 setGenerationMessage(projectData.generationMessage || 'Presentation ready');
@@ -251,6 +290,7 @@ export const Editor: React.FC<EditorProps> = ({ user }) => {
                 }
             } else if (projectData.status === 'failed') {
                 setIsLoading(false);
+                setIsGenerationStuck(false);
                 setError(projectData.generationError || "Generation failed. Please try again.");
                 setGenerationPhase('failed');
                 setGenerationMessage(projectData.generationMessage || "Generation failed");
@@ -296,7 +336,7 @@ export const Editor: React.FC<EditorProps> = ({ user }) => {
         }
     }, [uploadedFiles.length]);
 
-    const handleFilesSelected = (files: { file?: File; name: string; content: string; size: number; inputTokens?: number; outputTokens?: number }[]) => {
+    const handleFilesSelected = (files: UploadedFileEntry[]) => {
         setUploadedFiles((prev) => [...prev, ...files]);
     };
 
@@ -316,18 +356,60 @@ export const Editor: React.FC<EditorProps> = ({ user }) => {
         setGenerationPhase('research');
         setGenerationMessage('Researching content');
 
-        let newProjectId: string | null = null;
         try {
-            // Filter out files with empty content and build sourceMaterial
-            const sourceMaterial = uploadedFiles
+            const prebuiltSourceMaterial = uploadedFiles
                 .filter(f => f.content && f.content.trim().length > 0)
                 .map(f => `File: ${f.name}\n---\n${f.content}\n---`)
                 .join('\n\n');
-            const uploadedFileNames = uploadedFiles.map(f => f.name);
+
+            // Existing deck: regenerate in place (the atomic slide swap in the
+            // backend replaces the old slides) instead of silently creating a new project.
+            if (user && currentProjectId) {
+                // Persist any files added since the project was loaded.
+                const projectFiles = await persistProjectFiles(user.uid, currentProjectId, uploadedFiles);
+                await updateProject(user.uid, currentProjectId, {
+                    title: topic,
+                    topic,
+                    gradeLevel,
+                    subject,
+                    additionalInstructions,
+                    ...(projectFiles.length > 0 ? { files: projectFiles } : {}),
+                    status: 'generating',
+                    generationProgress: 0,
+                    generationPhase: 'research',
+                    generationMessage: 'Researching content',
+                    generationStartedAt: serverTimestamp(),
+                    generationError: ''
+                });
+                navigate('/', { replace: true });
+                try {
+                    await generateSlidesFromDocument(
+                        topic,
+                        gradeLevel,
+                        subject,
+                        prebuiltSourceMaterial,
+                        numSlides,
+                        useWebSearch,
+                        bulletsPerSlide,
+                        additionalInstructions,
+                        currentProjectId,
+                        uploadedFiles.map(f => f.name)
+                    );
+                } catch (genError) {
+                    console.error("Generation start error:", genError);
+                    await updateProject(user.uid, currentProjectId, {
+                        status: 'failed',
+                        generationError: "Failed to start generation. Please try again."
+                    });
+                    setError("Failed to start generation. Please try again.");
+                    setIsLoading(false);
+                }
+                return;
+            }
 
             if (user) {
                 // 1. Create project IMMEDIATELY with generating status
-                newProjectId = await createProject(user.uid, {
+                const createdProjectId = await createProject(user.uid, {
                     title: topic,
                     topic,
                     gradeLevel,
@@ -342,44 +424,55 @@ export const Editor: React.FC<EditorProps> = ({ user }) => {
                     // generationStartedAt removed, backend sets it
                 });
 
-                setCurrentProjectId(newProjectId);
+                setCurrentProjectId(createdProjectId);
                 setProjectStatus('generating');
 
                 logAnalyticsEvent(ANALYTICS_EVENTS.PROJECT_CREATED, {
-                    project_id: newProjectId,
+                    project_id: createdProjectId,
                     grade_level: gradeLevel,
                     subject,
                 });
                 sessionStorage.removeItem('slidesedu_is_new_user');
 
-                // 2. Upload files first (if any)
-                const uploadedProjectFiles: ProjectFile[] = [];
-                for (const fileData of uploadedFiles) {
-                    if (fileData.storagePath && fileData.downloadUrl) {
-                        uploadedProjectFiles.push({
-                            id: crypto.randomUUID(),
-                            name: fileData.name,
-                            storagePath: fileData.storagePath,
-                            downloadUrl: fileData.downloadUrl,
-                            mimeType: 'application/octet-stream',
-                            size: fileData.size,
-                            extractedContent: fileData.content
-                        });
-                    } else if (fileData.file) {
-                        const projectFile = await uploadFileToStorage(user.uid, newProjectId, fileData.file);
-                        projectFile.extractedContent = fileData.content;
-                        uploadedProjectFiles.push(projectFile);
+                // 2. Run deferred OCR for images added before a project existed.
+                const effectiveFiles = await Promise.all(uploadedFiles.map(async (f) => {
+                    if (!f.pendingOcr || !f.file) return f;
+                    try {
+                        const base64 = await readFileAsBase64(f.file);
+                        const extracted = await extractTextFromImage(createdProjectId, base64, f.file.type || 'image/jpeg');
+                        return {
+                            ...f,
+                            content: extracted.text,
+                            pendingOcr: false,
+                            inputTokens: extracted.inputTokens,
+                            outputTokens: extracted.outputTokens
+                        };
+                    } catch (ocrError) {
+                        console.error(`Deferred OCR failed for ${f.name}:`, ocrError);
+                        return { ...f, pendingOcr: false };
                     }
+                }));
+                if (effectiveFiles.some((f, i) => f !== uploadedFiles[i])) {
+                    setUploadedFiles(effectiveFiles);
                 }
+
+                const sourceMaterial = effectiveFiles
+                    .filter(f => f.content && f.content.trim().length > 0)
+                    .map(f => `File: ${f.name}\n---\n${f.content}\n---`)
+                    .join('\n\n');
+                const uploadedFileNames = effectiveFiles.map(f => f.name);
+
+                // 3. Upload files (if any)
+                const uploadedProjectFiles = await persistProjectFiles(user.uid, createdProjectId, effectiveFiles);
 
                 if (uploadedProjectFiles.length > 0) {
-                    await updateProject(user.uid, newProjectId, { files: uploadedProjectFiles });
+                    await updateProject(user.uid, createdProjectId, { files: uploadedProjectFiles });
                 }
 
-                // 3. Navigate to dashboard immediately (Firestore listener on dashboard picks up status changes)
+                // 4. Navigate to dashboard immediately (Firestore listener on dashboard picks up status changes)
                 navigate('/', { replace: true });
 
-                // 4. Start generation (fire and forget - updates Firestore directly)
+                // 5. Start generation (fire and forget - updates Firestore directly)
                 try {
                     await generateSlidesFromDocument(
                         topic,
@@ -390,18 +483,16 @@ export const Editor: React.FC<EditorProps> = ({ user }) => {
                         useWebSearch,
                         bulletsPerSlide,
                         additionalInstructions,
-                        newProjectId,
+                        createdProjectId,
                         uploadedFileNames
                     );
                 } catch (genError) {
                     console.error("Generation start error:", genError);
                     // If project was created but generation failed to start
-                    if (newProjectId) {
-                        await updateProject(user.uid, newProjectId, {
-                            status: 'failed',
-                            generationError: "Failed to start generation. Please try again."
-                        });
-                    }
+                    await updateProject(user.uid, createdProjectId, {
+                        status: 'failed',
+                        generationError: "Failed to start generation. Please try again."
+                    });
                     setError("Failed to start generation. Please try again.");
                     setIsLoading(false);
                 }
@@ -411,9 +502,9 @@ export const Editor: React.FC<EditorProps> = ({ user }) => {
             setError("Failed to start generation. Please try again.");
             setIsLoading(false);
         }
-    }, [topic, gradeLevel, subject, uploadedFiles, numSlides, useWebSearch, bulletsPerSlide, additionalInstructions, user, navigate]);
+    }, [topic, gradeLevel, subject, uploadedFiles, numSlides, useWebSearch, bulletsPerSlide, additionalInstructions, user, navigate, currentProjectId]);
 
-    const handleRetry = async () => {
+    const handleRetry = async (force = false) => {
         if (!projectId || !user || isRetrying) return;
 
         try {
@@ -434,8 +525,8 @@ export const Editor: React.FC<EditorProps> = ({ user }) => {
 
             const projectData = projectDoc.data() as ProjectData;
 
-            // Validation: Ensure project is in failed state
-            if (projectData.status !== 'failed') {
+            // Validation: Ensure project is in failed state (or forced retry from stuck state)
+            if (projectData.status !== 'failed' && !force) {
                 setError("Project is not in a failed state");
                 setIsLoading(false);
                 return;
@@ -447,6 +538,7 @@ export const Editor: React.FC<EditorProps> = ({ user }) => {
                 generationProgress: 0,
                 generationPhase: 'research',
                 generationMessage: 'Researching content',
+                generationStartedAt: serverTimestamp(),
                 generationError: deleteField(),
                 updatedAt: serverTimestamp()
             });
@@ -528,9 +620,11 @@ export const Editor: React.FC<EditorProps> = ({ user }) => {
             const projectRef = doc(db, 'users', user.uid, 'projects', currentProjectId);
             await updateDoc(projectRef, { isPublished: next, updatedAt: serverTimestamp() });
             setIsPublished(next);
-            logAnalyticsEvent(next ? ANALYTICS_EVENTS.DECK_PUBLISHED : ANALYTICS_EVENTS.DECK_UNPUBLISHED, {
-                project_id: currentProjectId,
-            });
+            if (next) {
+                logDeckPublishedOnce(currentProjectId, { grade_level: gradeLevel, subject });
+            } else {
+                logAnalyticsEvent(ANALYTICS_EVENTS.DECK_UNPUBLISHED, { project_id: currentProjectId });
+            }
         } catch (err) {
             setError(err instanceof Error ? err.message : 'Failed to update publish status.');
         } finally {
@@ -675,7 +769,7 @@ export const Editor: React.FC<EditorProps> = ({ user }) => {
                                         : 'bg-slate-100 text-slate-600 border-slate-200'
                                 }`}
                             >
-                                {isPublished ? 'Live in Explore' : 'Draft — only you can see this'}
+                                {isPublished ? 'Live in Explore' : 'Draft — anyone with the link can view'}
                             </span>
                             <button
                                 type="button"
@@ -714,6 +808,19 @@ export const Editor: React.FC<EditorProps> = ({ user }) => {
                             ) : null}
                         </p>
                     )}
+                    {isLoading && isGenerationStuck && (
+                        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800" role="status">
+                            <span>Generation is taking longer than expected. You can retry now or wait for it to finish.</span>
+                            <button
+                                type="button"
+                                onClick={() => void handleRetry(true)}
+                                disabled={isRetrying}
+                                className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-800 transition-colors hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-60"
+                            >
+                                {isRetrying ? 'Retrying…' : 'Retry generation'}
+                            </button>
+                        </div>
+                    )}
                     <SlideDeck
                         slides={slides}
                         sources={sources}
@@ -731,7 +838,7 @@ export const Editor: React.FC<EditorProps> = ({ user }) => {
                         generationPhase={generationPhase}
                         generationMessage={generationMessage}
                         generationStartedAtMs={generationStartedAtMs}
-                        onRetry={handleRetry}
+                        onRetry={() => { void handleRetry(); }}
                         onShare={handleShareLink}
                         shareUrl={showSharePanel ? shareUrl : null}
                         shareCopied={shareCopied}

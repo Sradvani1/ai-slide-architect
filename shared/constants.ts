@@ -55,9 +55,7 @@ export const SUBJECTS = [
 
 // Model Constants
 export const MODEL_SLIDE_GENERATION = "gemini-3.5-flash-lite";
-export const MODEL_REPAIR_PASS = "gemini-3.5-flash-lite";
 export const MODEL_IMAGE_GENERATION = "gemini-3-pro-image-preview";
-export const MODEL_SPEC_REGENERATION = "gemini-3.5-flash-lite";
 
 // Image Generation Style Guidelines
 export const STYLE_GUIDELINES = `

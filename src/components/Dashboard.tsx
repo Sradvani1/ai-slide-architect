@@ -2,16 +2,18 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { User, signOut } from 'firebase/auth';
 import { auth, db } from '../firebaseConfig';
-import { ProjectData, createProject, deleteProject } from '../services/projectService';
-import { collection, doc, query, orderBy, onSnapshot, getDocs, limit, Timestamp, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { createProject, deleteProject } from '../services/projectService';
+import { collection, doc, query, orderBy, onSnapshot, getDocs, getCountFromServer, limit, Timestamp, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { isError, isFirestoreTimestamp } from '../utils/typeGuards';
 import { GRADE_LEVELS, SUBJECTS } from '@shared/constants';
 import { ANALYTICS_EVENTS } from '@shared/constants';
 import { logAnalyticsEvent } from '../utils/analytics';
 import { PptxIcon } from './icons';
-import type { Slide } from '../types';
+import { ConfirmDialog } from './ConfirmDialog';
+import type { Slide, ProjectData } from '../types';
 
 type PublishFilter = 'all' | 'drafts' | 'published';
+type DashboardProject = ProjectData & { slideCount?: number };
 
 const isPublishedDeck = (project: ProjectData): boolean => project.isPublished === true;
 
@@ -24,7 +26,7 @@ interface DashboardProps {
 
 export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
     const navigate = useNavigate();
-    const [projects, setProjects] = useState<ProjectData[]>([]);
+    const [projects, setProjects] = useState<DashboardProject[]>([]);
     const [isLoading, setIsLoading] = useState(true);
     const [filterGradeLevel, setFilterGradeLevel] = useState('');
     const [filterSubject, setFilterSubject] = useState('');
@@ -32,6 +34,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
     const [publishFilter, setPublishFilter] = useState<PublishFilter>('all');
     const [actionError, setActionError] = useState<string | null>(null);
     const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+    const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
 
     const isNewUser = sessionStorage.getItem('slidesedu_is_new_user') === '1';
     const firstName = user.displayName ? user.displayName.split(' ')[0] : 'User';
@@ -66,22 +69,22 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
             const projectsData = await Promise.all(
                 snapshot.docs.map(async (doc) => {
                     const projectMetadata = doc.data() as Omit<ProjectData, 'id'>;
-                    const projectData: ProjectData = {
+                    const projectData: DashboardProject = {
                         id: doc.id,
                         ...projectMetadata
                     };
 
-                    // Skip slides subcollection read for generating projects — count is unreliable mid-write
-                    let slides: Slide[] = [];
+                    // Skip the count for generating projects — it is unreliable mid-write.
+                    // Aggregation avoids reading every slide document just to count.
+                    let slideCount = 0;
                     if (projectData.status !== 'generating') {
-                        const slidesRef = collection(doc.ref, 'slides');
-                        const slidesSnapshot = await getDocs(slidesRef);
-                        slides = slidesSnapshot.docs.map(slideDoc => slideDoc.data() as Slide);
+                        const countSnap = await getCountFromServer(collection(doc.ref, 'slides'));
+                        slideCount = countSnap.data().count;
                     }
 
                     return {
                         ...projectData,
-                        slides
+                        slideCount
                     };
                 })
             );
@@ -102,13 +105,12 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
                 fallbackUnsubscribe = onSnapshot(fallbackQuery, async (fallbackSnapshot) => {
                     const fallbackData = await Promise.all(fallbackSnapshot.docs.map(async (doc) => {
                         const projectMetadata = doc.data() as Omit<ProjectData, 'id'>;
-                        let slides: Slide[] = [];
+                        let slideCount = 0;
                         if (projectMetadata.status !== 'generating') {
-                            const slidesRef = collection(db, 'users', user.uid, 'projects', doc.id, 'slides');
-                            const slidesSnapshot = await getDocs(slidesRef);
-                            slides = slidesSnapshot.docs.map(slideDoc => slideDoc.data() as Slide);
+                            const countSnap = await getCountFromServer(collection(db, 'users', user.uid, 'projects', doc.id, 'slides'));
+                            slideCount = countSnap.data().count;
                         }
-                        return { id: doc.id, ...projectMetadata, slides } as ProjectData;
+                        return { id: doc.id, ...projectMetadata, slideCount } as DashboardProject;
                     }));
 
                     // Add sorting to fallback results
@@ -138,12 +140,16 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
         await signOut(auth);
     };
 
-    const handleDeleteProject = async (e: React.MouseEvent, projectId: string) => {
+    const handleDeleteProject = (e: React.MouseEvent, projectId: string) => {
         e.stopPropagation(); // Prevent card click
-        if (window.confirm("Are you sure you want to delete this project?")) {
-            await deleteProject(user.uid, projectId);
-            setProjects(prev => prev.filter(p => p.id !== projectId));
-        }
+        setPendingDeleteId(projectId);
+    };
+
+    const confirmDeleteProject = async () => {
+        if (!pendingDeleteId) return;
+        await deleteProject(user.uid, pendingDeleteId);
+        setProjects(prev => prev.filter(p => p.id !== pendingDeleteId));
+        setPendingDeleteId(null);
     };
 
     const handlePublish = async (e: React.MouseEvent, projectId: string) => {
@@ -176,7 +182,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
         }
     };
 
-    const handleDuplicate = async (e: React.MouseEvent, project: ProjectData) => {
+    const handleDuplicate = async (e: React.MouseEvent, project: DashboardProject) => {
         e.stopPropagation();
         setActionError(null);
         if (project.status !== 'completed') {
@@ -184,7 +190,9 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
             return;
         }
         try {
-            const cleanSlides = (project.slides ?? []).map((slide) => ({
+            const slidesSnap = await getDocs(collection(db, 'users', user.uid, 'projects', project.id!, 'slides'));
+            const slides = slidesSnap.docs.map(d => d.data() as Slide);
+            const cleanSlides = slides.map((slide) => ({
                 ...slide,
                 generatedImages: (slide.generatedImages ?? []).map(({ downloadToken: _downloadToken, ...img }) => img),
             }));
@@ -701,7 +709,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
                                                     <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-3.5 h-3.5 mr-1.5" aria-hidden="true">
                                                         <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z" />
                                                     </svg>
-                                                    {project.slides?.length ? Math.max(0, project.slides.length - 1) : 0}
+                                                    {project.slideCount && project.slideCount > 1 ? project.slideCount - 1 : 0}
                                                 </span>
                                                 <span className="mx-2">•</span>
                                                 <span>{formatDate(project.updatedAt)}</span>
@@ -748,6 +756,17 @@ export const Dashboard: React.FC<DashboardProps> = ({ user }) => {
                     </>
                 )}
             </main>
+
+            <ConfirmDialog
+                open={pendingDeleteId !== null}
+                onClose={() => setPendingDeleteId(null)}
+                title="Delete this deck?"
+                message="This permanently deletes the deck and its slides. This cannot be undone."
+                confirmLabel="Delete"
+                cancelLabel="Cancel"
+                destructive
+                onConfirm={confirmDeleteProject}
+            />
         </div>
     );
 };

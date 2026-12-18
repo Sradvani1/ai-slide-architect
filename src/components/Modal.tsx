@@ -54,17 +54,6 @@ export function Modal({
       className={`fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4 ${backdropClassName}`}
       style={hiddenStyle}
       onClick={open ? onClose : undefined}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault();
-          if (open) {
-            onClose();
-          }
-        }
-      }}
-      role={open ? 'button' : undefined}
-      tabIndex={open ? 0 : -1}
-      aria-label={open ? 'Close dialog' : undefined}
       aria-hidden={isHidden ? 'true' : undefined}
       data-focus-trap-exclude
     >

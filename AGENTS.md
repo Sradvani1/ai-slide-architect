@@ -4,7 +4,7 @@
 
 ```
 ai-slide-architect/          # Frontend: React + Vite (ESM, tsconfig noEmit:true)
-├── functions/               # Backend: Firebase Functions v2, Node 20, CommonJS
+├── functions/               # Backend: Firebase Functions v2, Node 22, CommonJS
 ├── shared/                  # Types, errors, constants, prompt builders, retry/validation utils
 │   └── utils/               #   errorMessage, retryLogic, validation
 ├── src/                     # Frontend React components

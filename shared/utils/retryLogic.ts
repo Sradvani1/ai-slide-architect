@@ -134,7 +134,7 @@ export async function retryWithBackoff<T>(fn: () => Promise<T>, retries = MAX_RE
         rateLimiter.recordFailure(isRetryable); // Track for circuit breaker
         rateLimiter.release(); // Release slot before waiting/retrying
 
-        if (!isRetryable) {
+        if (!isRetryable || retries <= 0) {
             if (error instanceof GeminiError) throw error;
             throw new GeminiError(error.message, 'API_ERROR', false, error);
         }

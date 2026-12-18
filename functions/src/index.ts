@@ -1,6 +1,7 @@
 import 'module-alias/register';
 import * as functions from 'firebase-functions';
 import { onDocumentCreated, onDocumentUpdated, onDocumentDeleted } from 'firebase-functions/v2/firestore';
+import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { defineSecret } from 'firebase-functions/params';
 import * as express from 'express';
 import * as cors from 'cors';
@@ -8,8 +9,6 @@ import * as admin from 'firebase-admin';
 import { FieldValue } from 'firebase-admin/firestore';
 import * as crypto from 'crypto';
 import JSZip = require('jszip');
-import { lookup } from 'dns/promises';
-import { isIP } from 'net';
 
 // Initialize Firebase Admin (must be before middleware)
 admin.initializeApp();
@@ -27,13 +26,15 @@ import { searchBraveImages } from './services/imageSearch';
 import { extractTextFromImage } from './services/imageTextExtraction';
 import { createDownloadTokens, resolveDownloadToken } from './services/downloadTokenService';
 import { createShareLink, claimShareLink, getSharePreview, DECK_NOT_AVAILABLE } from './services/shareService';
-import { upsertPublicDeck, deletePublicDeck, listPublicDecks } from './services/publicDeckService';
+import { upsertPublicDeck, deletePublicDeck, listPublicDecks, incrementViewCount } from './services/publicDeckService';
 import { generateSitemapXml } from './services/sitemapService';
 import { submitGalleryReport } from './services/galleryReportService';
 import { buildCrawlerHtml, buildCrawlerNotFoundHtml, resolveOgImage } from './utils/sharePageMeta';
 import { Slide, ProjectData, isGalleryListable } from '@shared/types';
 import { DEFAULT_NUM_SLIDES, DEFAULT_BULLETS_PER_SLIDE, IMAGE_GENERATION_ENABLED } from '@shared/constants';
+import { sanitizeFilename } from '@shared/utils/filename';
 import { initializeModelPricing } from './utils/initializePricing';
+import { safeFetch } from './utils/safeFetch';
 import { GeminiError, ImageGenError } from '@shared/errors';
 import { getErrorMessage } from '@shared/utils/errorMessage';
 import { apiKey } from './utils/geminiClient';
@@ -57,7 +58,11 @@ const ALLOWED_ORIGINS: (string | RegExp)[] = [
 ];
 const corsOrigin = process.env.FUNCTIONS_EMULATOR ? true : ALLOWED_ORIGINS;
 app.use(cors({ origin: corsOrigin }));
-app.use(express.json({ limit: '500kb' }));
+
+// Per-route body limits: big payloads only where they are expected.
+const jsonSmall = express.json({ limit: '100kb' });
+const jsonSource = express.json({ limit: '8mb' });
+const jsonImage = express.json({ limit: '15mb' });
 app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
@@ -74,15 +79,6 @@ const MAX_IMAGE_BASE64_BYTES = 10 * 1024 * 1024; // 10MB decoded size
 const MAX_ZIP_BYTES = 50 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT_MS = 15000;
 const DOWNLOAD_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
-
-const sanitizeFilename = (filename: string): string => {
-    return filename
-        .replace(/[<>:"/\\|?*]/g, '-')
-        .replace(/\s+/g, '-')
-        .replace(/-+/g, '-')
-        .replace(/^-|-$/g, '')
-        .substring(0, 120);
-};
 
 const extensionFromMime = (mimeType: string | null) => {
     if (!mimeType) return 'bin';
@@ -103,62 +99,13 @@ const extensionFromUrl = (url: string) => {
     }
 };
 
-const isPrivateIp = (ip: string) => {
-    if (ip === '::1') return true;
-    if (ip.startsWith('127.')) return true;
-    if (ip.startsWith('10.')) return true;
-    if (ip.startsWith('192.168.')) return true;
-    if (ip.startsWith('169.254.')) return true;
-    if (ip.startsWith('172.')) {
-        const second = Number(ip.split('.')[1]);
-        if (second >= 16 && second <= 31) return true;
-    }
-    if (ip.startsWith('fc') || ip.startsWith('fd')) return true;
-    if (ip.startsWith('fe80')) return true;
-    return false;
-};
-
-const isBlockedHost = async (hostname: string) => {
-    const lowered = hostname.toLowerCase();
-    if (lowered === 'localhost' || lowered.endsWith('.local')) return true;
-    if (isIP(hostname)) {
-        return isPrivateIp(hostname);
-    }
-    try {
-        const addresses = await lookup(hostname, { all: true });
-        return addresses.some((entry) => isPrivateIp(entry.address));
-    } catch {
-        return true;
-    }
-};
-
 const fetchImageBuffer = async (url: string) => {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS);
-    try {
-        const response = await fetch(url, { signal: controller.signal, redirect: 'follow' });
-        if (!response.ok) {
-            throw new Error(`Image fetch failed: ${response.status}`);
-        }
-        const contentType = response.headers.get('content-type');
-        if (!contentType || !contentType.startsWith('image/')) {
-            throw new Error('Unsupported content type');
-        }
-        const contentLength = response.headers.get('content-length');
-        if (contentLength && Number(contentLength) > MAX_IMAGE_BYTES) {
-            throw new Error('Image exceeds size limit');
-        }
-        const arrayBuffer = await response.arrayBuffer();
-        if (arrayBuffer.byteLength > MAX_IMAGE_BYTES) {
-            throw new Error('Image exceeds size limit');
-        }
-        return {
-            buffer: Buffer.from(arrayBuffer),
-            contentType
-        };
-    } finally {
-        clearTimeout(timeout);
-    }
+    const { buffer, contentType } = await safeFetch(url, {
+        timeoutMs: DOWNLOAD_TIMEOUT_MS,
+        maxBytes: MAX_IMAGE_BYTES,
+        contentTypePrefix: 'image/'
+    });
+    return { buffer, contentType };
 };
 
 const isValidShareToken = (token: string) => {
@@ -188,7 +135,7 @@ const galleryReportRateLimit = createIpRateLimiter({
 
 // Routes
 // 1. Generate Slides
-app.post('/generate-slides', verifyAuth, rateLimitMiddleware, async (req: AuthenticatedRequest, res: express.Response) => {
+app.post('/generate-slides', jsonSource, verifyAuth, rateLimitMiddleware, async (req: AuthenticatedRequest, res: express.Response) => {
     try {
         const {
             projectId,
@@ -216,6 +163,20 @@ app.post('/generate-slides', verifyAuth, rateLimitMiddleware, async (req: Authen
             return;
         }
 
+        if (typeof sourceMaterial === 'string' && Buffer.byteLength(sourceMaterial, 'utf8') > 3 * 1024 * 1024) {
+            res.status(400).json({ error: "Source material is too large. Please split it into smaller files." });
+            return;
+        }
+
+        // Normalize client input before it is persisted into a job document.
+        const safeSourceMaterial = typeof sourceMaterial === 'string' ? sourceMaterial : '';
+        const safeUploadedFileNames = Array.isArray(uploadedFileNames)
+            ? uploadedFileNames.filter((name): name is string => typeof name === 'string').slice(0, 50)
+            : [];
+        const safeAdditionalInstructions = typeof additionalInstructions === 'string'
+            ? additionalInstructions
+            : undefined;
+
         if (!req.user) {
             res.status(401).json({ error: "Unauthorized" });
             return;
@@ -234,44 +195,41 @@ app.post('/generate-slides', verifyAuth, rateLimitMiddleware, async (req: Authen
         const baseRequestId = typeof requestId === 'string' && requestId.trim()
             ? requestId
             : crypto.randomUUID();
-        await projectRef.update({
+
+        // Persist the request id (stale-run guard) and enqueue durable work.
+        // The HTTP instance may be reclaimed after the response, so generation
+        // runs from a Firestore trigger, not from this handler.
+        const jobRef = db.collection('generationJobs').doc();
+        const enqueueBatch = db.batch();
+        enqueueBatch.update(projectRef, {
             generationRequestId: baseRequestId,
+            generationJobId: jobRef.id,
             updatedAt: FieldValue.serverTimestamp()
         });
+        enqueueBatch.set(jobRef, {
+            projectId,
+            userId,
+            requestId: baseRequestId,
+            topic,
+            gradeLevel,
+            subject,
+            sourceMaterial: safeSourceMaterial,
+            numSlides,
+            useWebSearch: useWebSearch || false,
+            bulletsPerSlide,
+            additionalInstructions: safeAdditionalInstructions ?? null,
+            uploadedFileNames: safeUploadedFileNames,
+            status: 'queued',
+            attempt: 0,
+            leaseUntil: 0,
+            createdAt: FieldValue.serverTimestamp()
+        });
+        await enqueueBatch.commit();
 
         // Return 202 Accepted immediately
         res.status(202).json({
             message: "Generation started",
             projectId
-        });
-
-        // Start background generation
-        generateSlidesAndUpdateFirestore(
-            projectRef,
-            topic,
-            gradeLevel,
-            subject,
-            sourceMaterial || "",
-            numSlides,
-            useWebSearch || false,
-            {
-                baseRequestId,
-                userId,
-                projectId
-            },
-            additionalInstructions,
-            bulletsPerSlide,
-            uploadedFileNames
-        ).catch((error: unknown) => {
-            console.error("Background generation error:", error);
-            // Update project with error status as a fallback
-            projectRef.update({
-                status: 'failed',
-                generationError: getErrorMessage(error) || "Background generation failed",
-                updatedAt: FieldValue.serverTimestamp()
-            }).catch((updateError: unknown) => {
-                console.error("Failed to update error status in background catch:", getErrorMessage(updateError));
-            });
         });
         return;
 
@@ -290,7 +248,7 @@ app.post('/generate-slides', verifyAuth, rateLimitMiddleware, async (req: Authen
 });
 
 // 2. Generate Image
-app.post('/generate-image', verifyAuth, rateLimitMiddleware, async (req: AuthenticatedRequest, res: express.Response) => {
+app.post('/generate-image', jsonSmall, verifyAuth, rateLimitMiddleware, async (req: AuthenticatedRequest, res: express.Response) => {
     if (!IMAGE_GENERATION_ENABLED) {
         res.status(403).json({
             error: 'AI image generation is currently disabled. Use image search instead.',
@@ -343,7 +301,7 @@ app.post('/generate-image', verifyAuth, rateLimitMiddleware, async (req: Authent
 
 
 // 4. Extract Text from Image
-app.post('/extract-text', verifyAuth, rateLimitMiddleware, async (req: AuthenticatedRequest, res: express.Response) => {
+app.post('/extract-text', jsonImage, verifyAuth, rateLimitMiddleware, async (req: AuthenticatedRequest, res: express.Response) => {
     try {
         const { imageBase64, mimeType, projectId } = req.body;
 
@@ -399,7 +357,7 @@ app.post('/extract-text', verifyAuth, rateLimitMiddleware, async (req: Authentic
  * 6. (Admin Only) Initialize Pricing
  * In a real app, this would be highly protected.
  */
-app.post('/admin/initialize-pricing', verifyAuth, async (req: AuthenticatedRequest, res: express.Response) => {
+app.post('/admin/initialize-pricing', jsonSmall, verifyAuth, async (req: AuthenticatedRequest, res: express.Response) => {
     try {
         // Admin check - secret is accessed via defineSecret().value()
         const ADMIN_USER_ID = adminUserIdSecret.value();
@@ -421,7 +379,7 @@ app.post('/admin/initialize-pricing', verifyAuth, async (req: AuthenticatedReque
  * 8. Generate or regenerate image prompt for a specific slide.
  * Handles both initial generation and retry scenarios.
  */
-app.post('/generate-prompt', verifyAuth, async (req: AuthenticatedRequest, res: express.Response) => {
+app.post('/generate-prompt', jsonSmall, verifyAuth, rateLimitMiddleware, async (req: AuthenticatedRequest, res: express.Response) => {
     if (!IMAGE_GENERATION_ENABLED) {
         res.status(403).json({
             error: 'AI image generation is currently disabled. Use image search instead.',
@@ -523,7 +481,7 @@ app.post('/generate-prompt', verifyAuth, async (req: AuthenticatedRequest, res: 
 /**
  * 9. Search images for a specific slide (one-time).
  */
-app.post('/search-images', verifyAuth, rateLimitMiddleware, async (req: AuthenticatedRequest, res: express.Response) => {
+app.post('/search-images', jsonSmall, verifyAuth, rateLimitMiddleware, async (req: AuthenticatedRequest, res: express.Response) => {
     try {
         const { projectId, slideId } = req.body;
 
@@ -564,60 +522,88 @@ app.post('/search-images', verifyAuth, rateLimitMiddleware, async (req: Authenti
             return;
         }
 
-        const searchTermsResult = await generateImageSearchTerms(
-            projectData.topic,
-            projectData.subject,
-            projectData.gradeLevel,
-            slideData.title,
-            slideData.content || [],
-            { userId, projectId }
-        );
-        const effectiveTerms = searchTermsResult.terms.length > 0
-            ? searchTermsResult.terms
-            : [slideData.title].filter(Boolean);
-
-        const apiKey = braveApiKeySecret.value();
-        if (!apiKey) {
-            res.status(500).json({ error: "Image search is not configured." });
+        // Claim the slide so concurrent requests don't both run the search.
+        const claimed = await db.runTransaction(async (tx) => {
+            const snap = await tx.get(slideRef);
+            if (!snap.exists) return false;
+            const data = snap.data() as Slide;
+            if ((data.generatedImages || []).some(img => img.source === 'search')) return false;
+            if (data.searchState === 'generating') {
+                // Self-heal after a crashed worker: allow retry if the claim is stale.
+                const updatedAt = data.updatedAt;
+                const updatedMs = typeof updatedAt?.toMillis === 'function' ? updatedAt.toMillis() : 0;
+                if (Date.now() - updatedMs < 5 * 60 * 1000) return false;
+            }
+            tx.update(slideRef, { searchState: 'generating' });
+            return true;
+        });
+        if (!claimed) {
+            res.status(409).json({ error: "Image search already in progress or completed for this slide." });
             return;
         }
 
-        const searchResults = await searchBraveImages(effectiveTerms, apiKey, 50);
-        let tokenMap = new Map<string, string>();
         try {
-            tokenMap = await createDownloadTokens(
-                searchResults.map(result => ({ url: result.url, ownerId: userId, projectId })),
-                DOWNLOAD_TOKEN_TTL_MS
+            const searchTermsResult = await generateImageSearchTerms(
+                projectData.topic,
+                projectData.subject,
+                projectData.gradeLevel,
+                slideData.title,
+                slideData.content || [],
+                { userId, projectId }
             );
+            const effectiveTerms = searchTermsResult.terms.length > 0
+                ? searchTermsResult.terms
+                : [slideData.title].filter(Boolean);
+
+            const apiKey = braveApiKeySecret.value();
+            if (!apiKey) {
+                throw new Error("Image search is not configured.");
+            }
+
+            const searchResults = await searchBraveImages(effectiveTerms, apiKey, 50);
+            let tokenMap = new Map<string, string>();
+            try {
+                tokenMap = await createDownloadTokens(
+                    searchResults.map(result => ({ url: result.url, ownerId: userId, projectId })),
+                    DOWNLOAD_TOKEN_TTL_MS
+                );
+            } catch (error: unknown) {
+                console.error("Download token creation failed:", getErrorMessage(error));
+            }
+            const searchResultsWithTokens = searchResults.map(result => ({
+                ...result,
+                downloadToken: tokenMap.get(result.url)
+            }));
+
+            // Merge against the latest slide state to avoid clobbering concurrent edits.
+            await db.runTransaction(async (tx) => {
+                const fresh = await tx.get(slideRef);
+                const freshImages = fresh.exists ? ((fresh.data() as Slide).generatedImages || []) : [];
+                tx.update(slideRef, {
+                    generatedImages: [...freshImages, ...searchResultsWithTokens],
+                    searchState: 'completed',
+                    updatedAt: FieldValue.serverTimestamp()
+                });
+            });
+
+            res.json({
+                searchTerms: effectiveTerms,
+                results: searchResultsWithTokens
+            });
         } catch (error: unknown) {
-            console.error("Download token creation failed:", getErrorMessage(error));
+            await slideRef.update({ searchState: FieldValue.delete() }).catch(() => undefined);
+            throw error;
         }
-        const searchResultsWithTokens = searchResults.map(result => ({
-            ...result,
-            downloadToken: tokenMap.get(result.url)
-        }));
-
-        const mergedImages = [...(slideData.generatedImages || []), ...searchResultsWithTokens];
-
-        await slideRef.update({
-            generatedImages: mergedImages,
-            updatedAt: FieldValue.serverTimestamp()
-        });
-
-        res.json({
-            searchTerms: effectiveTerms,
-            results: searchResultsWithTokens
-        });
     } catch (error: unknown) {
         console.error("Search Images Error:", getErrorMessage(error));
-        res.status(500).json({ error: getErrorMessage(error) || "Image search failed" });
+        res.status(500).json({ error: "Image search failed" });
     }
 });
 
 /**
  * 9b. Download selected images as a zip (server-side).
  */
-app.post('/download-images-zip', verifyAuth, rateLimitMiddleware, async (req: AuthenticatedRequest, res: express.Response) => {
+app.post('/download-images-zip', jsonSmall, verifyAuth, rateLimitMiddleware, async (req: AuthenticatedRequest, res: express.Response) => {
     try {
         const { projectId, images, filename } = req.body;
         if (!projectId) {
@@ -660,7 +646,6 @@ app.post('/download-images-zip', verifyAuth, rateLimitMiddleware, async (req: Au
         const failures: string[] = [];
         let successCount = 0;
         let totalBytes = 0;
-        const hostCache = new Map<string, boolean>();
         const concurrency = 5;
         let sizeLock: Promise<void> = Promise.resolve();
         const withSizeLock = async <T,>(fn: () => Promise<T> | T): Promise<T> => {
@@ -705,16 +690,6 @@ app.post('/download-images-zip', verifyAuth, rateLimitMiddleware, async (req: Au
             }
             if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
                 failures.push(`image-${index + 1}: unsupported protocol`);
-                return;
-            }
-            const cacheKey = parsed.hostname.toLowerCase();
-            let blocked = hostCache.get(cacheKey);
-            if (blocked === undefined) {
-                blocked = await isBlockedHost(parsed.hostname);
-                hostCache.set(cacheKey, blocked);
-            }
-            if (blocked) {
-                failures.push(`image-${index + 1}: blocked host`);
                 return;
             }
             try {
@@ -773,7 +748,7 @@ app.post('/download-images-zip', verifyAuth, rateLimitMiddleware, async (req: Au
 /**
  * 10. Claim a share link and create a copy for the current user.
  */
-app.post('/share/claim', verifyAuth, async (req: AuthenticatedRequest, res: express.Response) => {
+app.post('/share/claim', jsonSmall, verifyAuth, rateLimitMiddleware, async (req: AuthenticatedRequest, res: express.Response) => {
     try {
         const { token } = req.body;
         if (!token) {
@@ -794,7 +769,11 @@ app.post('/share/claim', verifyAuth, async (req: AuthenticatedRequest, res: expr
     } catch (error: unknown) {
         console.error('Claim Share Link Error:', getErrorMessage(error));
         const message = getErrorMessage(error) || 'Failed to claim share link';
-        const status = message === DECK_NOT_AVAILABLE || message.includes('not found') ? 404 : 500;
+        const status = message === DECK_NOT_AVAILABLE || message.includes('not found')
+            ? 404
+            : message.includes('already being created')
+                ? 409
+                : 500;
         res.status(status).json({ error: message === DECK_NOT_AVAILABLE ? DECK_NOT_AVAILABLE : message });
     }
 });
@@ -871,6 +850,7 @@ app.get('/share/preview', sharePreviewRateLimit, async (req: express.Request, re
         }
 
         const result = await getSharePreview(token);
+        await incrementViewCount(token);
         res.json(result);
     } catch (error: unknown) {
         console.error('Share Preview Error:', getErrorMessage(error));
@@ -933,7 +913,7 @@ app.get('/share/crawler', sharePreviewRateLimit, async (req: express.Request, re
 /**
  * 15. Report a public deck (no auth required).
  */
-app.post('/gallery/report', galleryReportRateLimit, async (req: express.Request, res: express.Response) => {
+app.post('/gallery/report', jsonSmall, galleryReportRateLimit, async (req: express.Request, res: express.Response) => {
     try {
         const { token, reason, details } = req.body as {
             token?: string;
@@ -1025,16 +1005,161 @@ export const onProjectUpdate = onDocumentUpdated('users/{userId}/projects/{proje
 });
 
 /**
- * 14. Remove publicDecks index when a project is deleted.
+ * 14. Remove publicDecks index and leftover subcollections when a project is deleted.
  */
 export const onProjectDeleted = onDocumentDeleted('users/{userId}/projects/{projectId}', async (event) => {
+    const { userId, projectId } = event.params;
     const before = event.data?.data() as ProjectData | undefined;
-    if (!before?.shareToken) return;
+    const db = admin.firestore();
+
+    if (before?.shareToken) {
+        try {
+            await deletePublicDeck(before.shareToken);
+        } catch (error: unknown) {
+            console.error('publicDecks delete on project delete failed:', getErrorMessage(error));
+        }
+    }
 
     try {
-        await deletePublicDeck(before.shareToken);
+        // The project doc is already gone; this removes its slides subcollection.
+        await db.recursiveDelete(db.collection('users').doc(userId).collection('projects').doc(projectId));
     } catch (error: unknown) {
-        console.error('publicDecks delete on project delete failed:', getErrorMessage(error));
+        console.error('Project subcollection cleanup failed:', getErrorMessage(error));
+    }
+});
+
+interface GenerationJob {
+    projectId: string;
+    userId: string;
+    requestId: string;
+    topic: string;
+    gradeLevel: string;
+    subject: string;
+    sourceMaterial: string;
+    numSlides: number;
+    useWebSearch: boolean;
+    bulletsPerSlide: number;
+    additionalInstructions?: string | null;
+    uploadedFileNames?: string[];
+    status: 'queued' | 'running' | 'completed' | 'failed';
+    attempt?: number;
+    leaseUntil?: number;
+}
+
+const GENERATION_LEASE_MS = 10 * 60 * 1000;
+const MAX_GENERATION_ATTEMPTS = 3;
+
+// Payload fields are cleared when a job reaches a terminal state so job
+// documents don't retain user source material indefinitely.
+const clearJobPayload = {
+    sourceMaterial: FieldValue.delete(),
+    uploadedFileNames: FieldValue.delete(),
+    additionalInstructions: FieldValue.delete()
+};
+
+/**
+ * 15. Durable generation runner.
+ *
+ * /generate-slides enqueues a job document and returns 202; this trigger does
+ * the actual work so it survives the HTTP instance being reclaimed. Delivery is
+ * at-least-once: the request-id guard plus the atomic slide swap in
+ * generateSlidesAndUpdateFirestore make re-runs converge to one deck.
+ */
+export const runGenerationJob = onDocumentCreated(
+    { document: 'generationJobs/{jobId}', retry: true, secrets: [apiKey], timeoutSeconds: 540 },
+    async (event) => {
+        const jobRef = event.data?.ref;
+        if (!jobRef) return;
+        const db = admin.firestore();
+        const now = Date.now();
+
+        // Claim the job with a lease so concurrent deliveries don't double-run.
+        const job = await db.runTransaction(async (tx) => {
+            const snap = await tx.get(jobRef);
+            if (!snap.exists) return null;
+            const data = snap.data() as GenerationJob;
+            if (data.status === 'completed') return null;
+            if ((data.leaseUntil ?? 0) > now) return null;
+            if ((data.attempt ?? 0) >= MAX_GENERATION_ATTEMPTS) return null;
+            tx.update(jobRef, {
+                status: 'running',
+                attempt: FieldValue.increment(1),
+                leaseUntil: now + GENERATION_LEASE_MS
+            });
+            return data;
+        });
+
+        if (!job) return;
+
+        const projectRef = db.collection('users').doc(job.userId).collection('projects').doc(job.projectId);
+        try {
+            await generateSlidesAndUpdateFirestore(
+                projectRef,
+                job.topic,
+                job.gradeLevel,
+                job.subject,
+                job.sourceMaterial || "",
+                job.numSlides,
+                job.useWebSearch,
+                { baseRequestId: job.requestId, userId: job.userId, projectId: job.projectId },
+                job.additionalInstructions ?? undefined,
+                job.bulletsPerSlide,
+                job.uploadedFileNames
+            );
+            await jobRef.update({ status: 'completed', leaseUntil: 0, finishedAt: FieldValue.serverTimestamp(), ...clearJobPayload });
+        } catch (error: unknown) {
+            const attemptsUsed = (job.attempt ?? 0) + 1;
+            const isTerminalFailure = attemptsUsed >= MAX_GENERATION_ATTEMPTS;
+            console.error(`[runGenerationJob] Job ${jobRef.id} failed (attempt ${attemptsUsed}):`, getErrorMessage(error));
+            await jobRef.update({
+                status: 'failed',
+                leaseUntil: 0,
+                error: getErrorMessage(error) || 'Generation failed',
+                ...(isTerminalFailure ? clearJobPayload : {})
+            }).catch((updateError: unknown) => {
+                console.error('[runGenerationJob] Failed to update job status:', getErrorMessage(updateError));
+            });
+            if (!isTerminalFailure) {
+                throw error; // retry delivery re-claims the job
+            }
+        }
+    }
+);
+
+/**
+ * 16. Watchdog: fail projects stuck in 'generating' (crashed worker) so the UI
+ * can offer Retry instead of spinning forever.
+ */
+export const generationWatchdog = onSchedule({ schedule: 'every 10 minutes', timeoutSeconds: 300 }, async () => {
+    const db = admin.firestore();
+    const cutoff = Date.now() - 15 * 60 * 1000;
+    const usersSnap = await db.collection('users').get();
+
+    for (const userDoc of usersSnap.docs) {
+        const stuck = await userDoc.ref.collection('projects').where('status', '==', 'generating').get();
+        for (const projectDoc of stuck.docs) {
+            const startedAt = projectDoc.get('generationStartedAt') ?? projectDoc.get('updatedAt');
+            const startedMs = typeof startedAt?.toMillis === 'function' ? startedAt.toMillis() : 0;
+            if (!startedMs || startedMs > cutoff) continue;
+
+            // Don't fail a generation whose worker still holds an active lease.
+            const jobId = projectDoc.get('generationJobId');
+            if (typeof jobId === 'string' && jobId) {
+                const jobSnap = await db.collection('generationJobs').doc(jobId).get();
+                const leaseUntil = jobSnap.get('leaseUntil');
+                if (typeof leaseUntil === 'number' && leaseUntil > Date.now()) continue;
+            }
+
+            await projectDoc.ref.update({
+                status: 'failed',
+                generationPhase: 'failed',
+                generationMessage: 'Generation timed out',
+                generationError: 'Generation timed out. Please retry.',
+                updatedAt: FieldValue.serverTimestamp()
+            }).catch((error: unknown) => {
+                console.error('[generationWatchdog] Failed to mark project failed:', getErrorMessage(error));
+            });
+        }
     }
 });
 

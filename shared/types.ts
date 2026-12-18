@@ -51,6 +51,7 @@ export interface Slide {
     promptGenerationState?: 'generating' | 'completed' | 'failed';
     promptGenerationError?: string;
     promptRequestId?: string;
+    searchState?: 'generating' | 'completed';
 }
 
 /**
@@ -167,6 +168,7 @@ export interface SharePreviewResponse {
     thumbnailUrl?: string;
     viewCount: number;
     remixCount: number;
+    isPublished?: boolean;
     parent?: AttributionSource;
     root?: AttributionSource;
 }

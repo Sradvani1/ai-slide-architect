@@ -18,11 +18,11 @@ service cloud.firestore {
          let visibilityOk = resource == null
              ? !data.keys().hasAny(['visibility'])
              : !data.diff(resource.data).affectedKeys().hasAny(['visibility']);
-         // parent/root/shareToken/shareCreatedAt/publishedAt are server-written only;
+         // parent/root/shareToken/shareCreatedAt/publishedAt/generationJobId are server-written only;
          // clients may only toggle isPublished
          let attributionOk = resource == null
-             ? !data.keys().hasAny(['parent', 'root', 'remixedFrom', 'shareToken', 'shareCreatedAt', 'publishedAt'])
-             : !data.diff(resource.data).affectedKeys().hasAny(['parent', 'root', 'remixedFrom', 'shareToken', 'shareCreatedAt', 'publishedAt']);
+             ? !data.keys().hasAny(['parent', 'root', 'remixedFrom', 'shareToken', 'shareCreatedAt', 'publishedAt', 'generationJobId'])
+             : !data.diff(resource.data).affectedKeys().hasAny(['parent', 'root', 'remixedFrom', 'shareToken', 'shareCreatedAt', 'publishedAt', 'generationJobId']);
          // DENY forbidden legacy fields and root slides array
          return visibilityOk
              && attributionOk
@@ -89,6 +89,11 @@ service cloud.firestore {
 
     // Gallery reports (server-written only)
     match /galleryReports/{id} {
+      allow read, write: if false;
+    }
+
+    // Background generation jobs (server-written only)
+    match /generationJobs/{jobId} {
       allow read, write: if false;
     }
 

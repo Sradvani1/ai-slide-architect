@@ -9,26 +9,23 @@
     "build": "tsc && vite build",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "preview": "vite preview",
-    "verify-legacy": "npx ts-node --esm src/utils/verify_no_legacy.ts",
-    "init-pricing": "node scripts/init-pricing.cjs",
-    "backfill-public-decks": "tsx scripts/backfill-public-decks.ts"
+    "verify-legacy": "tsx scripts/verify-no-legacy.ts",
+    "init-pricing": "tsx scripts/init-pricing.ts",
+    "backfill-public-decks": "tsx scripts/backfill-public-decks.ts",
+    "seed-starter-decks": "tsx scripts/seed-starter-decks.ts"
   },
   "dependencies": {
-    "@google/genai": "^1.29.0",
     "@heroicons/react": "^2.2.0",
     "clsx": "^2.1.1",
     "docx": "^9.5.1",
     "firebase": "^12.6.0",
-    "framer-motion": "^12.23.26",
-    "jspdf": "^4.0.0",
     "jszip": "^3.10.1",
     "mammoth": "^1.11.0",
     "pdfjs-dist": "^5.4.394",
     "pptxgenjs": "^4.0.1",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
-    "react-router-dom": "^7.10.1",
-    "tailwind-merge": "^3.4.0"
+    "react-router-dom": "^7.10.1"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",

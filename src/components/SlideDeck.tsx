@@ -3,6 +3,7 @@ import { CopyIcon, DocumentTextIcon, DownloadIcon, ShareIcon } from './icons';
 import { Document, Packer, Paragraph, HeadingLevel, TextRun, ExternalHyperlink } from 'docx';
 import { SlideCard, cleanText } from './SlideCard';
 import type { Slide, ProjectData } from '../types';
+import { fetchImageAsBlob } from '../utils/imageDownload';
 
 import PptxGenJS from 'pptxgenjs';
 
@@ -74,6 +75,13 @@ const normalizeLinkTarget = (value: string) => {
     }
     return trimmed;
 };
+
+const blobToDataUrl = (blob: Blob): Promise<string> => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error ?? new Error('Failed to read image'));
+    reader.readAsDataURL(blob);
+});
 
 const buildSourceParagraphs = (sources: string[]) => {
     const urlRegex = /(https?:\/\/[^\s]+)/g;
@@ -310,8 +318,26 @@ export const SlideDeck: React.FC<SlideDeckProps> = ({
             const pptx = new PptxGenJS();
             pptx.layout = 'LAYOUT_16x9';
 
-            slides.forEach((slideData, index) => {
+            for (let index = 0; index < slides.length; index += 1) {
+                const slideData = slides[index];
                 const slide = pptx.addSlide();
+
+                // Speaker notes travel with the PPTX export.
+                slide.addNotes(slideData.speakerNotes || '');
+
+                // Best-effort: embed the first search image for content slides.
+                let imageData: string | undefined;
+                if (index > 0) {
+                    const searchImage = (slideData.generatedImages || []).find(img => img.source === 'search');
+                    if (searchImage) {
+                        try {
+                            const blob = await fetchImageAsBlob(searchImage.thumbnailUrl || searchImage.url);
+                            imageData = await blobToDataUrl(blob);
+                        } catch (imageError) {
+                            console.warn('Skipping image in PPTX export:', imageError);
+                        }
+                    }
+                }
 
                 if (index === 0) {
                     // Title Slide Formatting
@@ -357,7 +383,7 @@ export const SlideDeck: React.FC<SlideDeckProps> = ({
                         slide.addText(contentText, {
                             x: 0.5,
                             y: 1.2,
-                            w: 9,
+                            w: imageData ? 5.5 : 9,
                             h: 4.3,
                             fontSize: 18,
                             bullet: true,
@@ -365,8 +391,11 @@ export const SlideDeck: React.FC<SlideDeckProps> = ({
                             valign: 'top',
                         });
                     }
+                    if (imageData) {
+                        slide.addImage({ data: imageData, x: 6.3, y: 1.2, w: 3.2, h: 2.4 });
+                    }
                 }
-            });
+            }
 
             const fileName = slides[0]?.title
                 ? `${slides[0].title.replace(/[^a-z0-9]/gi, '_').toLowerCase().substring(0, 50)}.pptx`
@@ -590,7 +619,7 @@ export const SlideDeck: React.FC<SlideDeckProps> = ({
             <div className="grid grid-cols-1 gap-8 pb-12">
                 {slides.map((slide, index) => (
                     <SlideCard
-                        key={index}
+                        key={slide.id || index}
                         slide={slide}
                         slideNumber={index + 1}
                         onUpdateSlide={(patch) => onUpdateSlide(index, patch)}

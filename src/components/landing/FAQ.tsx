@@ -76,7 +76,7 @@ export const FAQ: React.FC = () => {
                 {
                     question: "Who can see my deck?",
                     id: "public-decks",
-                    answer: "All completed decks are public and shared — anyone can view them in Explore and at /share/{token}. Speaker notes and AI-generated images are never shown on public pages."
+                    answer: "Completed decks are viewable by anyone with their share link. Only decks you explicitly publish appear in Explore. Speaker notes, uploaded files, and AI-generated images are never shown on public pages."
                 }
             ]
         },

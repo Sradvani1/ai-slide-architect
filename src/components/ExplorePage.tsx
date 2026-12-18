@@ -128,6 +128,7 @@ export const ExplorePage: React.FC<ExplorePageProps> = ({ user }) => {
         setCursor(null);
         setItems([]);
         setIsLoading(true);
+        setIsLoadingMore(false);
         setError(null);
 
         void (async () => {

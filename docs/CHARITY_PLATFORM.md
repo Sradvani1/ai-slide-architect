@@ -8,14 +8,15 @@ Provide free, classroom-ready slide decks that teachers can discover, view, remi
 
 ## Sharing Model
 
-SlidesEdu is a **public utility**. All completed decks are shared automatically — there is no private option.
+SlidesEdu is a free public gallery, but decks start private. Your Studio is private by default; only decks you explicitly publish are listed in Explore. Share links work for any completed deck.
 
 | State | Behavior |
 | ----- | -------- |
-| **Completed** | Listed in Explore, shareable at `/share/{token}`, remixable |
+| **Draft** (completed, not published) | Shareable at `/share/{token}` (public by link, `noindex`), not listed in Explore |
+| **Published** | Listed in Explore, remixable; parent/root attribution carried on remixes |
 | **Generating / failed** | Not shareable until generation completes |
 
-Public previews strip speaker notes and non-search images. Only Brave-sourced search images appear on share pages.
+Public previews strip speaker notes, uploaded files, and non-search images. Only Brave-sourced search images appear on share pages. Remix copies are created as private drafts and inherit parent/root attribution.
 
 ## Gallery Architecture
 
@@ -35,7 +36,7 @@ Public previews strip speaker notes and non-search images. Only Brave-sourced se
 | Phase | Scope | Status |
 | ----- | ----- | ------ |
 | 1 | Cost floor — disable image gen | Shipped |
-| 2 | Always-public sharing (no private option) | Shipped |
+| 2 | Private-by-default Studio + explicit publish | Shipped |
 | 3 | Explore gallery, `publicDecks` index, triggers | Shipped |
 | 4 | Explore-first landing, FeaturedDecks, analytics | Shipped |
 | 5 | Seed legacy decks, sitemap, SEO, report flow, docs | **This phase** |
@@ -51,10 +52,12 @@ Public previews strip speaker notes and non-search images. Only Brave-sourced se
 ### Deploy Order
 
 ```bash
-# 1. Firestore rules (galleryReports deny-all)
-firebase deploy --only firestore:rules
+# 1. Firestore + Storage rules
+firebase deploy --only firestore:rules,storage
 
-# 2. Cloud Functions (sitemap, crawler, report endpoints)
+# 2. Cloud Functions (sitemap, crawler, report endpoints, generation runner)
+#    Deploy all functions together: /generate-slides only enqueues work that
+#    the runGenerationJob trigger consumes.
 firebase deploy --only functions
 
 # 3. Vercel production deploy

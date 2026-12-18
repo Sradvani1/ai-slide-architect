@@ -3,7 +3,7 @@ import { FieldValue } from 'firebase-admin/firestore';
 import * as crypto from 'crypto';
 import type { Slide, ProjectData, GeneratedImage, AttributionSource } from '@shared/types';
 import { isPubliclyListable, getAttribution } from '@shared/types';
-import { deriveThumbnailUrl, incrementViewCount, incrementRemixCount } from './publicDeckService';
+import { deriveThumbnailUrl, incrementRemixCount } from './publicDeckService';
 import { getOwnerDisplayName } from '../utils/ownerDisplayName';
 
 const db = admin.firestore();
@@ -135,8 +135,6 @@ export const getSharePreview = async (token: string) => {
     const ownerData = ownerSnap.exists ? (ownerSnap.data() as { displayName?: string; email?: string }) : undefined;
     const ownerName = getOwnerDisplayName(ownerData);
 
-    incrementViewCount(token);
-
     const thumbnailUrl = deriveThumbnailUrl(slides);
     const counts = await getCountsForPreview(token);
     const { parent, root } = getAttributionForPreview(projectData);
@@ -152,9 +150,30 @@ export const getSharePreview = async (token: string) => {
         slides: slides.map(sanitizeSlideForPreview),
         viewCount: counts.viewCount,
         remixCount: counts.remixCount,
+        isPublished: projectData.isPublished === true,
         ...(parent ? { parent } : {}),
         ...(root ? { root } : {}),
         ...(thumbnailUrl ? { thumbnailUrl } : {}),
+    };
+};
+
+const sanitizeSlideForRemix = (slide: Slide): Slide => {
+    const {
+        generatedImages,
+        backgroundImage: _backgroundImage,
+        imagePrompts: _imagePrompts,
+        currentPromptId: _currentPromptId,
+        promptGenerationState: _promptGenerationState,
+        promptGenerationError: _promptGenerationError,
+        promptRequestId: _promptRequestId,
+        ...rest
+    } = slide;
+
+    // Only search-sourced images are part of the public artifact.
+    const searchImages = (generatedImages || []).filter(img => img.source === 'search');
+    return {
+        ...rest,
+        ...(searchImages.length > 0 ? { generatedImages: searchImages } : {})
     };
 };
 
@@ -176,6 +195,14 @@ const copyProjectToUser = async (
         parent: _parent,
         root: _root,
         isPublished: _isPublished,
+        files: _files,
+        researchContent: _researchContent,
+        totalCost: _totalCost,
+        textInputTokens: _textInputTokens,
+        textOutputTokens: _textOutputTokens,
+        imageInputTokens: _imageInputTokens,
+        imageOutputTokens: _imageOutputTokens,
+        sources,
         ...rest
     } = projectData as ProjectData & {
         userId?: string;
@@ -183,8 +210,14 @@ const copyProjectToUser = async (
         updatedAt?: unknown;
     };
 
+    // File sources reference the original owner's uploads; keep only web URLs.
+    const sanitizedSources = Array.isArray(sources)
+        ? sources.filter(source => typeof source === 'string' && !source.trim().startsWith('File:'))
+        : undefined;
+
     await projectRef.set({
         ...rest,
+        ...(sanitizedSources && sanitizedSources.length > 0 ? { sources: sanitizedSources } : {}),
         userId: claimantId,
         status: 'completed',
         isPublished: false,
@@ -193,6 +226,9 @@ const copyProjectToUser = async (
         generationMessage: null,
         generationError: null,
         generationRequestId: null,
+        generationJobId: null,
+        generationStartedAt: null,
+        generationCompletedAt: null,
         parent: attribution.parent,
         root: attribution.root,
         createdAt: FieldValue.serverTimestamp(),
@@ -204,10 +240,11 @@ const copyProjectToUser = async (
     let operationCount = 0;
 
     slides.forEach((slide, index) => {
-        const slideId = slide.id || crypto.randomUUID();
+        const sanitized = sanitizeSlideForRemix(slide);
+        const slideId = sanitized.id || crypto.randomUUID();
         const slideRef = projectRef.collection('slides').doc(slideId);
         batch.set(slideRef, {
-            ...slide,
+            ...sanitized,
             id: slideId,
             sortOrder: typeof slide.sortOrder === 'number' ? slide.sortOrder : index,
             updatedAt: FieldValue.serverTimestamp()
@@ -241,12 +278,35 @@ export const claimShareLink = async (token: string, claimantId: string) => {
     const shareData = shareSnap.data() as { ownerId: string; projectId: string };
 
     const claimRef = shareRef.collection('claims').doc(claimantId);
-    const claimSnap = await claimRef.get();
-    if (claimSnap.exists) {
-        const claimData = claimSnap.data() as { newProjectId?: string };
-        if (claimData?.newProjectId) {
-            return { projectId: claimData.newProjectId, alreadyClaimed: true };
+    const PENDING_CLAIM_TTL_MS = 2 * 60 * 1000;
+
+    // Claim the copy slot transactionally: concurrent requests see "pending"
+    // instead of each creating a duplicate project.
+    const claimState = await db.runTransaction(async (tx) => {
+        const snap = await tx.get(claimRef);
+        if (snap.exists) {
+            const data = snap.data() as { newProjectId?: string; claimedAt?: { toMillis?: () => number } };
+            if (data.newProjectId) {
+                return { existingProjectId: data.newProjectId };
+            }
+            const claimedMs = typeof data.claimedAt?.toMillis === 'function' ? data.claimedAt.toMillis() : 0;
+            if (Date.now() - claimedMs < PENDING_CLAIM_TTL_MS) {
+                return { busy: true };
+            }
         }
+        tx.set(claimRef, {
+            userId: claimantId,
+            claimedAt: FieldValue.serverTimestamp(),
+            status: 'pending'
+        });
+        return {};
+    });
+
+    if ('existingProjectId' in claimState && claimState.existingProjectId) {
+        return { projectId: claimState.existingProjectId, alreadyClaimed: true };
+    }
+    if ('busy' in claimState && claimState.busy) {
+        throw new Error('A copy of this deck is already being created. Please try again in a minute.');
     }
 
     const { projectData, slides } = await fetchProjectWithSlides(shareData.ownerId, shareData.projectId);
@@ -272,14 +332,22 @@ export const claimShareLink = async (token: string, claimantId: string) => {
         ? sourceAttribution.root
         : parent;
 
-    const newProjectId = await copyProjectToUser(projectData, slides, claimantId, { parent, root });
+    let newProjectId: string;
+    try {
+        newProjectId = await copyProjectToUser(projectData, slides, claimantId, { parent, root });
+    } catch (error) {
+        // Release the pending claim so the user can try again.
+        await claimRef.delete().catch(() => undefined);
+        throw error;
+    }
 
     await Promise.all([
         claimRef.set({
             userId: claimantId,
-            claimedAt: FieldValue.serverTimestamp(),
-            newProjectId
-        }),
+            newProjectId,
+            status: 'complete',
+            completedAt: FieldValue.serverTimestamp()
+        }, { merge: true }),
         shareRef.set({
             claimCount: FieldValue.increment(1),
             lastClaimedAt: FieldValue.serverTimestamp()

@@ -4,6 +4,9 @@ import type { Slide, ProjectData, PublicDeckIndex, GalleryDeckItem, GalleryRespo
 import { isGalleryListable, getAttribution } from '@shared/types';
 import { GRADE_LEVELS, SUBJECTS } from '@shared/constants';
 import { getOwnerDisplayName } from '../utils/ownerDisplayName';
+import { deriveThumbnailUrl } from '@shared/utils/slides';
+
+export { deriveThumbnailUrl };
 
 const db = admin.firestore();
 
@@ -132,17 +135,6 @@ export const listPublicDecks = async (params: ListPublicDecksParams): Promise<Ga
     return { items, nextCursor };
 };
 
-export const deriveThumbnailUrl = (slides: Slide[]): string | undefined => {
-    const sorted = [...slides].sort((a, b) => a.sortOrder - b.sortOrder);
-    for (const slide of sorted) {
-        const searchImage = (slide.generatedImages || []).find(img => img.source === 'search');
-        if (searchImage) {
-            return searchImage.thumbnailUrl || searchImage.url;
-        }
-    }
-    return undefined;
-};
-
 export const upsertPublicDeck = async (
     token: string,
     ownerId: string,
@@ -227,10 +219,16 @@ export const deletePublicDeck = async (token: string) => {
     }
 };
 
-export const incrementViewCount = (token: string): void => {
-    db.collection('publicDecks').doc(token)
-        .update({ viewCount: FieldValue.increment(1) })
-        .catch(err => console.warn('Failed to increment viewCount for', token, err));
+export const incrementViewCount = async (token: string): Promise<void> => {
+    const indexRef = db.collection('publicDecks').doc(token);
+    try {
+        // Draft share links have no gallery index; only count views for indexed decks.
+        const snap = await indexRef.get();
+        if (!snap.exists) return;
+        await indexRef.update({ viewCount: FieldValue.increment(1) });
+    } catch (error) {
+        console.warn('Failed to increment viewCount for', token, error);
+    }
 };
 
 export const incrementRemixCount = (token: string): void => {

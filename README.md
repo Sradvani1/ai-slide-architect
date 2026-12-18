@@ -15,7 +15,7 @@ AI Slide Architect is an AI-driven application for creating classroom-ready slid
 -   **Secure Authentication**:
     -   Google Sign-In with Firestore-backed projects and auto-save.
     -   Firebase Storage for uploads and generated image assets.
--   **Sharing & Collaboration**: Share links with preview mode and one-click “make a copy” flow. **All completed decks are public** — visible at `/share/{uuid}` and listed in Explore. Speaker notes and legacy AI images are stripped from the public preview.
+-   **Sharing & Collaboration**: Share links with preview mode and one-click “remix” flow. Completed decks are viewable at `/share/{uuid}`; only decks you explicitly publish are listed in Explore. Speaker notes, uploaded files, and AI-generated images are stripped from the public preview.
 -   **Exports**:
     -   **PowerPoint (.pptx)** for full slides.
     -   **Speaker Notes (.docx)** (notes only).
@@ -64,7 +64,7 @@ Follow these steps to run the application locally.
 
 ### Prerequisites
 
--   **Node.js** (v18+ for web, Node 20 for Functions)
+-   **Node.js** (v18+ for web, Node 22 for Functions)
 -   **npm** or **yarn**
 -   A **Google Gemini API Key** (Get one [here](https://aistudio.google.com/app/apikey))
 -   A **Firebase Project** (Create one [here](https://console.firebase.google.com/)) with:

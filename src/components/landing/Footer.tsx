@@ -14,7 +14,7 @@ export const Footer: React.FC = () => {
                             © {new Date().getFullYear()} SlidesEdu. All rights reserved.
                         </p>
                         <p className="text-xs text-secondary-text mt-2">
-                            All completed decks are shared publicly.{' '}
+                            Decks stay private until you publish them.{' '}
                             <Link to="/faq#public-decks" className="hover:text-primary transition-colors">
                                 Learn how sharing works →
                             </Link>

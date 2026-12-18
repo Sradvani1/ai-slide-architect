@@ -1,6 +1,5 @@
 import { db, storage } from '../firebaseConfig';
 import { MAX_FILE_SIZE, formatBytes } from '../utils/fileValidation';
-import { isError } from '../utils/typeGuards';
 
 import {
     collection,
@@ -11,18 +10,15 @@ import {
     getDoc,
     deleteDoc,
     serverTimestamp,
-    Timestamp,
     query,
-    orderBy,
-    limit
+    orderBy
 } from 'firebase/firestore';
 import {
     ref,
     uploadBytes,
-    getDownloadURL,
-    deleteObject
+    getDownloadURL
 } from 'firebase/storage';
-import type { Slide, ProjectFile, GeneratedImage } from '../types';
+import type { Slide, ProjectFile, GeneratedImage, ProjectData } from '../types';
 
 /**
  * Uploads a file to Firebase Storage and returns the file metadata.
@@ -94,19 +90,6 @@ export const uploadImageToStorage = async (
     }
 };
 
-/**
- * Deletes a file from Firebase Storage.
- */
-export const deleteFileFromStorage = async (storagePath: string) => {
-    try {
-        const fileRef = ref(storage, storagePath);
-        await deleteObject(fileRef);
-    } catch (error) {
-        console.error("Error deleting file from storage:", error);
-        // Don't throw if file not found, just log
-    }
-};
-
 // ... (other code remains unchanged)
 
 /**
@@ -122,60 +105,6 @@ export const deleteProject = async (userId: string, projectId: string) => {
         throw error;
     }
 };
-
-export interface ProjectData {
-    id?: string;
-    userId: string;
-    title: string;
-    topic: string;
-    gradeLevel: string;
-    subject: string;
-    additionalInstructions?: string;
-    slides: Slide[];
-    files?: ProjectFile[];
-
-    // Token Aggregation (per project)
-    textInputTokens?: number;      // Generated slides + prompt regeneration
-    textOutputTokens?: number;
-    imageInputTokens?: number;     // Image generation only
-    imageOutputTokens?: number;
-
-    // Cost Tracking
-    totalCost?: number;            // Total USD cost
-
-    createdAt?: Timestamp;
-    updatedAt?: Timestamp;
-    sources?: string[];
-    researchContent?: string;
-    status?: 'generating' | 'completed' | 'failed';
-    generationProgress?: number;
-    generationPhase?: 'research' | 'drafting' | 'persisting' | 'finalizing' | 'completed' | 'failed';
-    generationMessage?: string;
-    generationError?: string;
-    generationStartedAt?: Timestamp;
-    generationCompletedAt?: Timestamp;
-    shareToken?: string;
-    shareCreatedAt?: Timestamp;
-    publishedAt?: Timestamp;
-    isPublished?: boolean;
-    parent?: {
-        shareToken: string;
-        title: string;
-        authorName?: string;
-    };
-    root?: {
-        shareToken: string;
-        title: string;
-        authorName?: string;
-    };
-    /** @deprecated Legacy remix marker; prefer parent/root. */
-    remixedFrom?: {
-        shareToken: string;
-        sourceTitle: string;
-        remixedAt?: Timestamp;
-    };
-}
-
 
 /**
  * Creates a new project in Firestore.
@@ -289,90 +218,6 @@ export const updateSlide = async (userId: string, projectId: string, slideId: st
     } catch (error) {
         console.error(`Error updating slide ${slideId}:`, error);
         throw error;
-    }
-};
-
-/**
- * Fetches projects for a specific user, ordered by most recently updated using server-side orderBy.
- * @param userId The ID of the user whose projects to fetch
- * @param limitCount Optional limit on the number of projects to return
- * @returns Array of projects ordered by updatedAt DESC
- */
-export const getUserProjects = async (userId: string, limitCount?: number): Promise<ProjectData[]> => {
-    try {
-        const projectsRef = collection(db, 'users', userId, 'projects');
-
-        // Build the query with server-side ordering
-        let q = query(projectsRef, orderBy('updatedAt', 'desc'));
-
-        // Apply limit if provided
-        if (limitCount) {
-            q = query(q, limit(limitCount));
-        }
-
-        const snapshot = await getDocs(q);
-
-        // Fetch slides count for each project
-        const projects = await Promise.all(
-            snapshot.docs.map(async (doc) => {
-                const projectData = {
-                    id: doc.id,
-                    ...doc.data()
-                } as ProjectData;
-
-                // Fetch slides count from subcollection
-                // Note: Fetching all slides just to count them is inefficient, 
-                // but we keep it here as per current implementation requirement
-                const slidesRef = collection(doc.ref, 'slides');
-                const slidesSnapshot = await getDocs(slidesRef);
-                const slides = slidesSnapshot.docs.map(slideDoc => slideDoc.data() as Slide);
-
-                return {
-                    ...projectData,
-                    slides
-                };
-            })
-        );
-
-        return projects;
-    } catch (error: unknown) {
-        // Handle common Firestore query issues like missing indexes gracefully
-        const actualError = isError(error) ? error : new Error(String(error));
-        const errorCode = (actualError as { code?: string }).code;
-        const errorMessage = actualError.message;
-
-        if (errorCode === 'failed-precondition' || (errorMessage && errorMessage.includes('index'))) {
-            console.error("Firestore index for 'updatedAt' missing or building. Falling back to client-side sort.", actualError);
-
-            // Fallback: Fetch without ordering and sort client-side
-            try {
-                const projectsRef = collection(db, 'users', userId, 'projects');
-                const snapshot = await getDocs(projectsRef);
-                const projects = await Promise.all(
-                    snapshot.docs.map(async (doc) => {
-                        const projectData = { id: doc.id, ...doc.data() } as ProjectData;
-                        const slidesRef = collection(doc.ref, 'slides');
-                        const slidesSnapshot = await getDocs(slidesRef);
-                        const slides = slidesSnapshot.docs.map(slideDoc => slideDoc.data() as Slide);
-                        return { ...projectData, slides };
-                    })
-                );
-
-                const sorted = projects.sort((a, b) => {
-                    const timeA = a.updatedAt?.toMillis() || 0;
-                    const timeB = b.updatedAt?.toMillis() || 0;
-                    return timeB - timeA;
-                });
-
-                // Apply limit manually to fallback results
-                return limitCount ? sorted.slice(0, limitCount) : sorted;
-            } catch (fallbackError) {
-                console.error("Fallback fetch also failed:", fallbackError);
-            }
-        }
-
-        console.error("Error fetching user projects:", error);
-        return [];
     }
 };
 

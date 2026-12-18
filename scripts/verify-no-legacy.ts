@@ -1,4 +1,3 @@
-
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -7,18 +6,19 @@ import { fileURLToPath } from 'url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const ROOT_DIR = path.resolve(__dirname, '../../src');
+const ROOT_DIR = path.resolve(__dirname, '../src');
 
-const FORBIDDEN_TERMS = [
-    { term: 'imagePrompt', exclude: ['verify_no_legacy.ts', 'constants.ts'] }, // Allow in constants if just mapping keys, but strict elsewhere
-    { term: 'Legacy format', exclude: ['verify_no_legacy.ts'] },
-    { term: 'slide.prompts', exclude: ['verify_no_legacy.ts'] },
-    { term: 'interface ImagePrompt {', exclude: ['verify_no_legacy.ts'] } // The old interface definition
+// Patterns for legacy slide-data shapes. Keep these specific: broad substrings
+// like "imagePrompt" also match the current `imagePrompts`/`imagePromptText`.
+const FORBIDDEN_PATTERNS = [
+    { pattern: /\bslide\.imagePrompt\b/, label: 'slide.imagePrompt (legacy field)' },
+    { pattern: /\bslide\.prompts\b/, label: 'slide.prompts (legacy field)' },
+    { pattern: /interface ImagePrompt \{/, label: 'local ImagePrompt interface (use @shared/types)' },
+    { pattern: /Legacy format/, label: 'Legacy format marker' },
 ];
 
 // Files to skip completely
 const IGNORE_FILES = [
-    'verify_no_legacy.ts',
     '.DS_Store'
 ];
 
@@ -38,13 +38,9 @@ function scanDirectory(dir: string) {
 
             const content = fs.readFileSync(fullPath, 'utf-8');
 
-            FORBIDDEN_TERMS.forEach(({ term, exclude }) => {
-                if (exclude && exclude.includes(file)) return;
-
-                if (content.includes(term)) {
-                    // Double check it's not a comment? simpler to just forbid it entirely.
-                    // We want strict zero compat.
-                    console.error(`[FAIL] Found forbidden term "${term}" in ${fullPath}`);
+            FORBIDDEN_PATTERNS.forEach(({ pattern, label }) => {
+                if (pattern.test(content)) {
+                    console.error(`[FAIL] Found forbidden pattern "${label}" in ${fullPath}`);
                     foundLegacy = true;
                 }
             });

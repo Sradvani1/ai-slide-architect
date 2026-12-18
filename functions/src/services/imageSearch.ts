@@ -39,11 +39,19 @@ export async function searchBraveImages(
     url.searchParams.set('count', String(Math.min(Math.max(maxResults, 1), 200)));
     url.searchParams.set('safesearch', 'strict');
 
-    const response = await fetch(url.toString(), {
-        headers: {
-            'X-Subscription-Token': apiKey
-        }
-    });
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    let response: Response;
+    try {
+        response = await fetch(url.toString(), {
+            headers: {
+                'X-Subscription-Token': apiKey
+            },
+            signal: controller.signal
+        });
+    } finally {
+        clearTimeout(timeout);
+    }
     if (!response.ok) {
         const text = await response.text().catch(() => '');
         throw new Error(`Brave Search error: ${response.status} ${response.statusText} ${text}`.trim());
@@ -65,7 +73,7 @@ export async function searchBraveImages(
                 return [];
             }
         }
-        const id = crypto.randomUUID() as string;
+        const id = crypto.randomUUID();
         const mapped: GeneratedImage = {
             id,
             url: imageUrl,

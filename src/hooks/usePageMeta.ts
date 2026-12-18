@@ -12,6 +12,7 @@ interface PageMetaOptions {
     description: string;
     canonical: string;
     enabled?: boolean;
+    robots?: string;
     openGraph?: OpenGraphMeta;
     jsonLd?: Record<string, unknown>;
 }
@@ -22,6 +23,8 @@ interface SavedMetaState {
     descriptionExisted: boolean;
     canonical: string | null;
     canonicalExisted: boolean;
+    robots: string | null;
+    robotsExisted: boolean;
     ogTags: Array<{ property: string; content: string | null }>;
     twitterTags: Array<{ name: string; content: string | null }>;
     jsonLdContent: string | null;
@@ -39,6 +42,7 @@ const captureInitialMeta = () => {
 
     const descriptionEl = document.querySelector('meta[name="description"]');
     const canonicalEl = document.querySelector('link[rel="canonical"]');
+    const robotsEl = document.querySelector('meta[name="robots"]');
     const jsonLdEl = document.querySelector('script#page-jsonld');
 
     savedMetaState = {
@@ -47,6 +51,8 @@ const captureInitialMeta = () => {
         descriptionExisted: Boolean(descriptionEl),
         canonical: canonicalEl?.getAttribute('href') ?? null,
         canonicalExisted: Boolean(canonicalEl),
+        robots: robotsEl?.getAttribute('content') ?? null,
+        robotsExisted: Boolean(robotsEl),
         ogTags: OG_PROPERTIES.map(property => {
             const el = document.querySelector(`meta[property="${property}"]`);
             return { property, content: el?.getAttribute('content') ?? null };
@@ -151,6 +157,14 @@ const restoreMeta = () => {
         canonicalEl.remove();
     }
 
+    if (savedMetaState.robotsExisted) {
+        if (savedMetaState.robots) {
+            upsertMetaTag('robots', savedMetaState.robots);
+        }
+    } else {
+        document.querySelector('meta[name="robots"]')?.remove();
+    }
+
     removeInjectedOgTags();
     savedMetaState.ogTags.forEach(({ property, content }) => {
         if (content !== null) {
@@ -180,11 +194,13 @@ export const usePageMeta = ({
     description,
     canonical,
     enabled = true,
+    robots,
     openGraph,
     jsonLd,
 }: PageMetaOptions) => {
     const hadOpenGraphRef = useRef(false);
     const hadJsonLdRef = useRef(false);
+    const hadRobotsRef = useRef(false);
 
     useEffect(() => {
         if (!enabled) return;
@@ -196,6 +212,10 @@ export const usePageMeta = ({
             metaHookMountCount -= 1;
             hadOpenGraphRef.current = false;
             hadJsonLdRef.current = false;
+            if (hadRobotsRef.current) {
+                document.querySelector('meta[name="robots"]')?.remove();
+                hadRobotsRef.current = false;
+            }
             if (metaHookMountCount <= 0) {
                 metaHookMountCount = 0;
                 restoreMeta();
@@ -209,6 +229,14 @@ export const usePageMeta = ({
         document.title = title;
         upsertMetaTag('description', description);
         upsertCanonicalLink(canonical);
+
+        if (robots) {
+            upsertMetaTag('robots', robots);
+            hadRobotsRef.current = true;
+        } else if (hadRobotsRef.current) {
+            document.querySelector('meta[name="robots"]')?.remove();
+            hadRobotsRef.current = false;
+        }
 
         if (openGraph) {
             upsertPropertyMetaTag('og:type', 'website');
@@ -234,5 +262,5 @@ export const usePageMeta = ({
             removeInjectedJsonLd();
             hadJsonLdRef.current = false;
         }
-    }, [enabled, title, description, canonical, openGraph, jsonLd]);
+    }, [enabled, title, description, canonical, robots, openGraph, jsonLd]);
 };

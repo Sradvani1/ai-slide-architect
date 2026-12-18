@@ -6,6 +6,7 @@ interface SharePreviewMeta {
         gradeLevel: string;
         subject: string;
     };
+    isPublished?: boolean;
 }
 
 const DEFAULT_OG_IMAGE = 'https://www.slidesedu.org/og-image.png';
@@ -54,6 +55,7 @@ export const buildCrawlerHtml = (
 <head>
   <meta charset="utf-8">
   <title>${escapeHtml(title)}</title>
+  ${preview.isPublished === true ? '' : '<meta name="robots" content="noindex">'}
   <meta name="description" content="${escapeHtml(description)}">
   <link rel="canonical" href="${escapeHtml(canonical)}">
   <meta property="og:type" content="website">

@@ -236,7 +236,7 @@ export const SlideCard: React.FC<SlideCardProps> = ({ slide, slideNumber, onUpda
             await searchImages(projectId, slide.id);
         } catch (error: any) {
             console.error('Error searching images:', error);
-            const message = error?.response?.data?.error || 'Failed to search images. Please try again.';
+            const message = error instanceof Error && error.message ? error.message : 'Failed to search images. Please try again.';
             alert(message);
         } finally {
             setIsSearching(false);
@@ -244,6 +244,8 @@ export const SlideCard: React.FC<SlideCardProps> = ({ slide, slideNumber, onUpda
     };
 
     const handleSearchImageError = (imageId: string) => {
+        // Only hide locally: a transient load failure must not delete the image
+        // from the saved deck.
         setFailedSearchImageIds(prev => {
             const next = new Set(prev);
             next.add(imageId);
@@ -255,8 +257,6 @@ export const SlideCard: React.FC<SlideCardProps> = ({ slide, slideNumber, onUpda
             next.delete(imageId);
             return next;
         });
-        const updatedImages = allImages.filter(img => img.id !== imageId);
-        onUpdateSlide({ generatedImages: updatedImages });
     };
 
     const handleSearchThumbnailError = (imageId: string) => {
@@ -276,7 +276,7 @@ export const SlideCard: React.FC<SlideCardProps> = ({ slide, slideNumber, onUpda
             // State will update via Firestore listener, which triggers useEffect above
         } catch (error: any) {
             console.error('Error generating prompt:', error);
-            const message = error?.response?.data?.error || 'Failed to generate prompt. Please try again.';
+            const message = error instanceof Error && error.message ? error.message : 'Failed to generate prompt. Please try again.';
             alert(message);
             setIsGeneratingPrompt(false);
         }
@@ -291,7 +291,7 @@ export const SlideCard: React.FC<SlideCardProps> = ({ slide, slideNumber, onUpda
             // State will update via Firestore listener, which triggers useEffect above
         } catch (error: any) {
             console.error('Error retrying prompt generation:', error);
-            const message = error?.response?.data?.error || 'Failed to retry prompt generation. Please try again.';
+            const message = error instanceof Error && error.message ? error.message : 'Failed to retry prompt generation. Please try again.';
             alert(message);
             setIsRetrying(false);
         }

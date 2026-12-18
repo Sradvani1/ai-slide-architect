@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import type { GeneratedImage } from '../types';
+import { sanitizeFilename } from '@shared/utils/filename';
 
 export interface ImageDownloadFailure {
   id: string;
@@ -29,15 +30,6 @@ const extensionFromUrl = (url: string) => {
   } catch {
     return undefined;
   }
-};
-
-export const sanitizeFilename = (filename: string): string => {
-  return filename
-    .replace(/[<>:"/\\|?*]/g, '-')
-    .replace(/\s+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '')
-    .substring(0, 120);
 };
 
 const loadImageAsCanvasBlob = (url: string): Promise<Blob> => {

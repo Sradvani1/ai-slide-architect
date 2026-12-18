@@ -14,8 +14,8 @@ import {
 
 interface FileUploaderProps {
     projectId: string | null;
-    onFilesSelected: (files: { file?: File; name: string; content: string; size: number; inputTokens?: number; outputTokens?: number }[]) => void;
-    uploadedFiles: { file?: File; name: string; content: string; size: number; inputTokens?: number; outputTokens?: number }[];
+    onFilesSelected: (files: { file?: File; name: string; content: string; size: number; inputTokens?: number; outputTokens?: number; pendingOcr?: boolean }[]) => void;
+    uploadedFiles: { file?: File; name: string; content: string; size: number; inputTokens?: number; outputTokens?: number; pendingOcr?: boolean }[];
     onRemoveFile: (index: number) => void;
     isLoading: boolean;
 }
@@ -124,7 +124,7 @@ export const FileUploader: React.FC<FileUploaderProps> = ({ projectId, onFilesSe
         setFileResults(resultsMap);
         setIsValidating(false);
 
-        const newFiles: { file?: File; name: string; content: string; size: number; inputTokens?: number; outputTokens?: number }[] = [];
+        const newFiles: { file?: File; name: string; content: string; size: number; inputTokens?: number; outputTokens?: number; pendingOcr?: boolean }[] = [];
         const validFiles = fileArray.filter(f => resultsMap[f.name]?.valid);
 
         for (const file of validFiles) {
@@ -180,27 +180,29 @@ export const FileUploader: React.FC<FileUploaderProps> = ({ projectId, onFilesSe
                     if (!imgCheck.valid) throw new Error(imgCheck.error);
 
                     if (!projectId) {
-                        throw new Error('Project is required before extracting text from images.');
+                        // OCR needs a project for cost attribution; defer it until
+                        // generation creates one (see Editor.handleGenerateSlides).
+                        newFiles.push({ file, name: file.name, content: '', size: file.size, pendingOcr: true });
+                    } else {
+                        const base64Content = await convertFileToBase64(file);
+                        const extractionResult = await extractTextFromImage(projectId, base64Content, file.type || 'image/jpeg');
+                        content = extractionResult.text;
+
+                        // Validate image extraction result
+                        if (!content || content.trim().length === 0) {
+                            throw new Error('No text could be extracted from this image');
+                        }
+
+                        // Image extraction uses API, track tokens
+                        newFiles.push({
+                            file,
+                            name: file.name,
+                            content,
+                            size: file.size,
+                            inputTokens: extractionResult.inputTokens,
+                            outputTokens: extractionResult.outputTokens
+                        });
                     }
-
-                    const base64Content = await convertFileToBase64(file);
-                    const extractionResult = await extractTextFromImage(projectId, base64Content, file.type || 'image/jpeg');
-                    content = extractionResult.text;
-
-                    // Validate image extraction result
-                    if (!content || content.trim().length === 0) {
-                        throw new Error('No text could be extracted from this image');
-                    }
-
-                    // Image extraction uses API, track tokens
-                    newFiles.push({
-                        file,
-                        name: file.name,
-                        content,
-                        size: file.size,
-                        inputTokens: extractionResult.inputTokens,
-                        outputTokens: extractionResult.outputTokens
-                    });
                 } else {
                     // Unknown file type - don't add with empty content
                     throw new Error(`File type "${file.type || 'unknown'}" is not supported for text extraction`);
@@ -246,6 +248,8 @@ export const FileUploader: React.FC<FileUploaderProps> = ({ projectId, onFilesSe
     const handleFileInput = async (e: React.ChangeEvent<HTMLInputElement>) => {
         if (isLoading || isValidating) return;
         await processFiles(e.target.files);
+        // Reset so re-selecting the same file fires onChange again.
+        e.target.value = '';
     };
 
 

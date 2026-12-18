@@ -57,31 +57,7 @@ type GeminiRequestBody =
 
 export { GeminiError, ImageGenError };
 
-import { functions } from '../firebaseConfig';
-
-const getApiBaseUrl = () => {
-  const projectId = functions.app.options.projectId || 'ai-slide-architect-9de88';
-
-  // Check if we should use production API
-  const useProdApi = import.meta.env.PROD || import.meta.env.VITE_USE_PROD_API === 'true';
-
-  if (useProdApi) {
-    // 2nd Gen functions have specific URLs - prioritize the environment variable if they set it
-    const prodUrl = import.meta.env.VITE_PRODUCTION_API_URL || 'https://api-osqb5umzra-uc.a.run.app';
-    console.log('[API] Using production API:', prodUrl);
-    return prodUrl;
-  }
-
-  // For local dev with emulator
-  const localUrl = import.meta.env.VITE_FUNCTIONS_URL || `http://localhost:5001/${projectId}/us-central1/api`;
-  console.warn('[API] Using local emulator API:', localUrl, '(Set VITE_USE_PROD_API=true to use production)');
-  return localUrl;
-};
-
-// Compute API URL dynamically on each call to ensure env vars are read correctly
-const getApiBaseUrlDynamic = () => getApiBaseUrl();
-
-const API_BASE_URL = getApiBaseUrl();
+import { getApiBaseUrlDynamic } from '../utils/apiBaseUrl';
 
 async function authenticatedRequest<T>(endpoint: string, body: GeminiRequestBody): Promise<T> {
   const user = auth.currentUser;
@@ -210,17 +186,6 @@ export const generateImageFromPrompt = async (
     inputTokens: result.inputTokens || 0,
     outputTokens: result.outputTokens || 0
   };
-};
-
-/**
- * Repairs a malformed generated slide object using Gemini.
- */
-export const repairSlideJSON = async (
-  malformedJSON: string,
-  errorContext: string
-): Promise<any> => {
-  console.warn("repairSlideJSON called but functionality is server-internal now.");
-  throw new Error("JSON repair is handled server-side.");
 };
 
 export const extractTextFromImage = async (

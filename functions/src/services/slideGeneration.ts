@@ -5,11 +5,13 @@ import { buildResearchSystemPrompt, buildResearchUserPrompt, buildSlideDeckSyste
 import { retryWithBackoff, extractFirstJsonArray } from '@shared/utils/retryLogic';
 import { validateSlideStructure } from '@shared/utils/validation';
 import { DEFAULT_BULLETS_PER_SLIDE, MODEL_SLIDE_GENERATION } from '@shared/constants';
+import { SLIDES_SCHEMA } from '@shared/schemas';
 import { Slide, ProjectData } from '@shared/types';
 import { GeminiError } from '@shared/errors';
 import { getErrorMessage } from '@shared/utils/errorMessage';
 import { generateImagePrompts } from './imageGeneration';
 import { recordUsage } from './usageEventsService';
+import { safeFetch } from '../utils/safeFetch';
 
 type ResearchResult = {
     researchContent: string;
@@ -69,24 +71,11 @@ function extractGroundingData(groundingMetadata: any): {
  * bounded by a per-source timeout, all sources resolved in parallel for minimal latency.
  */
 async function resolveRedirectUrl(url: string, timeoutMs = 5000): Promise<string> {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
-        const response = await fetch(url, {
-            redirect: 'follow',
-            signal: controller.signal,
-            headers: {
-                // Grounding endpoints can reject non-browser clients; identify as one.
-                'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36',
-            },
-        });
-        const finalUrl = response.url;
-        await response.body?.cancel().catch(() => {});
+        const { finalUrl } = await safeFetch(url, { timeoutMs, maxBytes: 1024 * 1024, discardBody: true });
         return finalUrl && finalUrl !== url ? finalUrl : url;
     } catch {
         return url;
-    } finally {
-        clearTimeout(timeout);
     }
 }
 
@@ -265,7 +254,8 @@ async function performSlideGeneration(
 
     const model = MODEL_SLIDE_GENERATION;
     const config: any = {
-        responseMimeType: "application/json"
+        responseMimeType: "application/json",
+        responseSchema: SLIDES_SCHEMA
     };
 
     const result = await retryWithBackoff(() => getAiClient().models.generateContent({
@@ -497,9 +487,31 @@ export async function generateSlidesAndUpdateFirestore(
             throw new GeminiError("Generation failed after retries", 'API_ERROR', false);
         }
 
-        // Write slides to subcollection
+        // Write slides to subcollection. Deletes and writes share one batch so a
+        // retry/regeneration can never leave two slide sets behind.
         const slidesCollectionRef = projectRef.collection('slides');
+        const existingSlides = await slidesCollectionRef.get();
+
+        // Guard against a superseded request overwriting a newer generation.
+        const currentSnap = await projectRef.get();
+        if (!currentSnap.exists || currentSnap.get('generationRequestId') !== tracking.baseRequestId) {
+            console.warn(`[slideGeneration] Request ${tracking.baseRequestId} superseded; skipping slide write.`);
+            return;
+        }
+
+        const WRITE_BATCH_LIMIT = 450;
+        let pendingDeletes = existingSlides.docs;
+        while (pendingDeletes.length + generationResult.slides.length > WRITE_BATCH_LIMIT) {
+            const chunk = pendingDeletes.slice(0, WRITE_BATCH_LIMIT);
+            const deleteBatch = db.batch();
+            chunk.forEach(docSnap => deleteBatch.delete(docSnap.ref));
+            await deleteBatch.commit();
+            pendingDeletes = pendingDeletes.slice(chunk.length);
+        }
+
         const batch = db.batch();
+
+        pendingDeletes.forEach(docSnap => batch.delete(docSnap.ref));
 
         generationResult.slides.forEach((slide, index) => {
             const slideId = slide.id || `slide-${Date.now()}-${index}`;
@@ -528,7 +540,13 @@ export async function generateSlidesAndUpdateFirestore(
         // Note: Image prompt generation is now user-triggered per slide
         // No automatic generation after slide creation
 
-        // Update: Complete (100%)
+        // Update: Complete (100%) - only if this request is still the current one.
+        const finalSnap = await projectRef.get();
+        if (!finalSnap.exists || finalSnap.get('generationRequestId') !== tracking.baseRequestId) {
+            console.warn(`[slideGeneration] Request ${tracking.baseRequestId} superseded; skipping completion update.`);
+            return;
+        }
+
         let sourcesToWrite = researchResult.sources || [];
         if (sourcesToWrite.length === 0) {
             const existingSnapshot = await projectRef.get();
@@ -551,17 +569,21 @@ export async function generateSlidesAndUpdateFirestore(
     } catch (error: unknown) {
         console.error("Generation error:", getErrorMessage(error));
         try {
-            await projectRef.update({
-                status: 'failed',
-                generationPhase: 'failed',
-                generationMessage: 'Generation failed',
-                generationError: getErrorMessage(error) || "Generation failed",
-                updatedAt: FieldValue.serverTimestamp()
-            });
+            const snap = await projectRef.get();
+            if (snap.exists && snap.get('generationRequestId') === tracking.baseRequestId) {
+                await projectRef.update({
+                    status: 'failed',
+                    generationPhase: 'failed',
+                    generationMessage: 'Generation failed',
+                    generationError: getErrorMessage(error) || "Generation failed",
+                    updatedAt: FieldValue.serverTimestamp()
+                });
+            }
         } catch (updateError: unknown) {
             console.error("CRITICAL: Failed to update project status after generation error:", getErrorMessage(updateError));
         }
-}
+        throw error;
+    }
 }
 
 

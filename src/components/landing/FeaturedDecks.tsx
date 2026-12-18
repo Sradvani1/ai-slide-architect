@@ -63,19 +63,7 @@ export const FeaturedDecks: React.FC<FeaturedDecksProps> = ({ onCreateDeck }) =>
                         </div>
                     ))}
                 </div>
-            ) : error ? (
-                <div className="text-center py-12 px-4 rounded-xl border border-[rgba(0,0,0,0.06)] bg-neutral-bg/30">
-                    <p className="text-primary-text font-semibold mb-2">Couldn&apos;t load featured decks</p>
-                    <p className="text-secondary-text text-sm mb-4">{error}</p>
-                    <button
-                        type="button"
-                        onClick={() => void loadDecks()}
-                        className="btn-primary px-5 py-2 text-sm font-semibold"
-                    >
-                        Try again
-                    </button>
-                </div>
-            ) : items.length === 0 ? (
+            ) : error ? null : items.length === 0 ? (
                 <div className="text-center py-12 px-4 rounded-xl border border-[rgba(0,0,0,0.06)] bg-neutral-bg/30">
                     <h3 className="text-xl font-semibold text-primary-text mb-2">No public decks yet.</h3>
                     <p className="text-secondary-text mb-6">

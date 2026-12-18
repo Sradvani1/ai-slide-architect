@@ -18,6 +18,7 @@ import { getFirestore, FieldValue, type Firestore, type DocumentReference } from
 import type { Slide, ProjectData } from '../shared/types.ts';
 import { isGalleryListable, getAttribution } from '../shared/types.ts';
 import { getOwnerDisplayName } from '../functions/src/utils/ownerDisplayName.ts';
+import { deriveThumbnailUrl } from '../shared/utils/slides.ts';
 
 const PROJECT_ID = process.env.GCLOUD_PROJECT ?? 'ai-slide-architect-9de88';
 const DEFAULT_BATCH_SIZE = 25;
@@ -47,18 +48,6 @@ const batchSize = batchSizeArg ? Number(batchSizeArg.split('=')[1]) : DEFAULT_BA
 const limit = limitArg ? Number(limitArg.split('=')[1]) : undefined;
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-
-// keep in sync with publicDeckService.upsertPublicDeck
-const deriveThumbnailUrl = (slides: Slide[]): string | undefined => {
-    const sorted = [...slides].sort((a, b) => a.sortOrder - b.sortOrder);
-    for (const slide of sorted) {
-        const searchImage = (slide.generatedImages || []).find(img => img.source === 'search');
-        if (searchImage) {
-            return searchImage.thumbnailUrl || searchImage.url;
-        }
-    }
-    return undefined;
-};
 
 const upsertPublicDeckLocal = async (
     db: Firestore,

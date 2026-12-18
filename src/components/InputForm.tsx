@@ -11,8 +11,8 @@ interface InputFormProps {
   subject: string;
   setSubject: (text: string) => void;
   projectId: string | null;
-  onFilesSelected: (files: { file?: File; name: string; content: string; size: number; inputTokens?: number; outputTokens?: number }[]) => void;
-  uploadedFiles: { file?: File; name: string; content: string; size: number; inputTokens?: number; outputTokens?: number }[];
+  onFilesSelected: (files: { file?: File; name: string; content: string; size: number; inputTokens?: number; outputTokens?: number; pendingOcr?: boolean }[]) => void;
+  uploadedFiles: { file?: File; name: string; content: string; size: number; inputTokens?: number; outputTokens?: number; pendingOcr?: boolean }[];
   onRemoveFile: (index: number) => void;
   numSlides: number;
   setNumSlides: (num: number) => void;
@@ -232,7 +232,7 @@ export const InputForm: React.FC<InputFormProps> = ({
             <label htmlFor="numSlides" className="text-xs font-semibold uppercase tracking-wider text-slate-400">
               Length
             </label>
-            <span className="text-xs text-secondary-text bg-white px-2 py-0.5 rounded border border-border-light">{numSlides} Slides</span>
+            <span className="text-xs text-secondary-text bg-white px-2 py-0.5 rounded border border-border-light">{numSlides} content slides + title</span>
           </div>
           <input
             type="range"

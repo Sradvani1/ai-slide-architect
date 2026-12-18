@@ -35,6 +35,8 @@ function App() {
         setPendingAuthMethod('email_link');
         await signInWithEmailLink(auth, email, window.location.href);
         window.localStorage.removeItem('emailForSignIn');
+        // Drop the one-time oobCode/apiKey from the address bar.
+        window.history.replaceState({}, document.title, window.location.pathname);
       } catch (error) {
         clearPendingAuthMethod();
         console.error('Email link sign-in failed:', error);
@@ -46,34 +48,38 @@ function App() {
     const unsubscribe = auth.onAuthStateChanged(async (user) => {
       const method = user ? consumePendingAuthMethod() : null;
 
-      if (user) {
-        const userRef = doc(db, 'users', user.uid);
-        const userSnap = await getDoc(userRef);
-        const isNewUser = !userSnap.exists();
+      try {
+        if (user) {
+          const userRef = doc(db, 'users', user.uid);
+          const userSnap = await getDoc(userRef);
+          const isNewUser = !userSnap.exists();
 
-        if (isNewUser) {
-          await setDoc(userRef, {
-            email: user.email,
-            displayName: user.displayName,
-            photoURL: user.photoURL,
-            createdAt: serverTimestamp(),
-          });
-        }
-
-        if (method) {
           if (isNewUser) {
-            sessionStorage.setItem('slidesedu_is_new_user', '1');
-            logAnalyticsEvent(ANALYTICS_EVENTS.SIGN_UP, { method });
-          } else {
-            logAnalyticsEvent(ANALYTICS_EVENTS.LOGIN, { method });
+            await setDoc(userRef, {
+              email: user.email,
+              displayName: user.displayName,
+              photoURL: user.photoURL,
+              createdAt: serverTimestamp(),
+            });
           }
-        }
-      } else {
-        sessionStorage.removeItem('slidesedu_is_new_user');
-      }
 
-      setUser(user);
-      setIsAuthLoading(false);
+          if (method) {
+            if (isNewUser) {
+              sessionStorage.setItem('slidesedu_is_new_user', '1');
+              logAnalyticsEvent(ANALYTICS_EVENTS.SIGN_UP, { method });
+            } else {
+              logAnalyticsEvent(ANALYTICS_EVENTS.LOGIN, { method });
+            }
+          }
+        } else {
+          sessionStorage.removeItem('slidesedu_is_new_user');
+        }
+      } catch (error) {
+        console.error('Failed to sync user profile:', error);
+      } finally {
+        setUser(user);
+        setIsAuthLoading(false);
+      }
     });
     return () => unsubscribe();
   }, []);
